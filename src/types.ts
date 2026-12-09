@@ -129,6 +129,12 @@ export interface X402Challenge {
   request_path?: string;
   request_url?: string;
   body_sha256?: string;
+  /** Token/asset contract address (x402 `requirements[].asset`). */
+  asset?: string;
+  max_timeout_seconds?: number;
+  resource?: string;
+  description?: string;
+  extra?: Record<string, unknown>;
   raw?: unknown;
 }
 
