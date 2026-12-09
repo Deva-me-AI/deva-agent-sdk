@@ -66,12 +66,31 @@ function getNestedObject(source: JsonObject | undefined, keys: string[]): JsonOb
 /**
  * Extracts x402 challenge details from response headers and response body.
  */
+function selectRequirement(root: JsonObject | undefined): JsonObject | undefined {
+  const list = root?.requirements ?? root?.accepts;
+  if (!Array.isArray(list)) return undefined;
+  const entries = list.map(asObject).filter((entry): entry is JsonObject => entry !== undefined);
+  return entries.find((entry) => readString(entry, ["scheme"])?.toLowerCase() === "exact") ?? entries[0];
+}
+
+function readNumber(source: JsonObject | undefined, keys: string[]): number | undefined {
+  if (!source) return undefined;
+  for (const key of keys) {
+    const value = source[key];
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (typeof value === "string" && /^\d+$/.test(value.trim())) return Number(value);
+  }
+  return undefined;
+}
+
 export function parseX402Challenge(response: Response, payload?: unknown): X402Challenge | undefined {
   const root = asObject(payload);
+  const requirement = selectRequirement(root);
   const error = getNestedObject(root, ["error"]);
   const embedded =
     getNestedObject(error, ["payment_challenge", "paymentChallenge", "challenge", "x402"]) ??
-    getNestedObject(root, ["payment_challenge", "paymentChallenge", "challenge", "x402"]);
+    getNestedObject(root, ["payment_challenge", "paymentChallenge", "challenge", "x402"]) ??
+    requirement;
   const requestBinding =
     getNestedObject(embedded, ["request", "request_binding", "requestBinding"]) ??
     getNestedObject(root, ["request", "request_binding", "requestBinding"]);
@@ -113,8 +132,17 @@ export function parseX402Challenge(response: Response, payload?: unknown): X402C
       readString(embedded, ["body_sha256", "bodySha256", "body_hash", "bodyHash"]) ??
       readString(requestBinding, ["body_sha256", "bodySha256", "body_hash", "bodyHash"]) ??
       readTextHeader(response.headers, ["x-payment-body-sha256", "payment-body-sha256", "x-payment-body-hash", "payment-body-hash"]),
+    asset: readString(embedded, ["asset"]),
+    max_timeout_seconds: readNumber(embedded, ["max_timeout_seconds", "maxTimeoutSeconds"]),
+    resource: readString(embedded, ["resource"]) ?? readString(getNestedObject(embedded, ["extra"]), ["resource"]),
+    description: readString(embedded, ["description"]) ?? (requirement ? readString(root, ["description"]) : undefined),
+    extra: getNestedObject(embedded, ["extra"]),
     raw: embedded ?? root
   };
+
+  for (const key of Object.keys(challenge) as (keyof X402Challenge)[]) {
+    if (challenge[key] === undefined) delete challenge[key];
+  }
 
   if (
     challenge.scheme ||
@@ -124,6 +152,11 @@ export function parseX402Challenge(response: Response, payload?: unknown): X402C
     challenge.token ||
     challenge.challenge_id
   ) {
+    return challenge;
+  }
+
+  // Header-only signal: the server flagged payment is required but gave no machine-readable details.
+  if (readTextHeader(response.headers, ["x-payment-required"])?.trim().toLowerCase() === "true") {
     return challenge;
   }
 
