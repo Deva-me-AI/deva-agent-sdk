@@ -7,6 +7,7 @@ import {
   InvalidRequestError,
   X402PaymentRequiredError
 } from "../dist/esm/index.js";
+import { DevaHttpClient } from "../dist/esm/client.js";
 
 function jsonFetch(status: number, body: unknown, headers: Record<string, string> = {}): typeof fetch {
   return (async () =>
@@ -517,4 +518,60 @@ test("wallet auto-pay reserves replay keys before awaiting the payer", async () 
 
   assertOneAutoPaySuccess(results);
   assert.equal(walletRequests.length, 1);
+});
+
+test("POST is not re-sent after a timeout, a 5xx or a transport error", async () => {
+  for (const kind of ["timeout", "502", "transport"]) {
+    let calls = 0;
+    const client = new DevaClient({
+      apiKey: "deva_test",
+      timeoutMs: 20,
+      fetch: (async (_url: unknown, init?: RequestInit) => {
+        calls += 1;
+        if (kind === "502") return new Response("{}", { status: 502, headers: { "content-type": "application/json" } });
+        if (kind === "transport") throw new TypeError("fetch failed");
+        return new Promise<Response>((_res, rej) =>
+          init?.signal?.addEventListener("abort", () => rej(Object.assign(new Error("aborted"), { name: "AbortError" })))
+        );
+      }) as unknown as typeof fetch
+    });
+    await assert.rejects(() => client.embeddings.create({ model: "m", input: "hi" }));
+    assert.equal(calls, 1, `${kind}: POST must be sent once`);
+  }
+});
+
+test("GET is still retried after a 503", async () => {
+  let calls = 0;
+  const client = new DevaHttpClient({
+    apiKey: "deva_test",
+    fetch: (async () => {
+      calls += 1;
+      if (calls === 1) return new Response("{}", { status: 503, headers: { "content-type": "application/json" } });
+      return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+    }) as unknown as typeof fetch
+  });
+  await client.request({ method: "GET", path: "/v1/ping" });
+  assert.equal(calls, 2);
+});
+
+test("a lost wallet payment response does not erase the spend or trigger a second payment", async () => {
+  let payCalls = 0;
+  const base = walletAutoPayFetch([], { amount: "1" });
+  const client = new DevaClient({
+    apiKey: "deva_test",
+    x402: walletPolicy({
+      autoPayPolicy: { maxAmount: "1", maxCumulativeAmount: "1", allowedNetworks: ["base"], allowedPayees: ["0xpayee"] }
+    }),
+    fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/v1/agents/wallet/pay")) {
+        payCalls += 1;
+        throw new TypeError("fetch failed");
+      }
+      return base(input, init);
+    }) as unknown as typeof fetch
+  });
+  await assert.rejects(() => client.embeddings.create({ model: "m", input: "hi" }));
+  assert.equal(payCalls, 1);
+  await assert.rejects(() => client.embeddings.create({ model: "m", input: "hi" }));
+  assert.equal(payCalls, 1, "cumulative cap must still count the unknown-outcome payment");
 });

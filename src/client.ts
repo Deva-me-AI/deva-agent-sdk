@@ -233,8 +233,17 @@ export class DevaHttpClient {
     try {
       result = await this.x402Payer(challenge, context);
     } catch (error) {
-      rollbackReservation();
-      throw error;
+      if (error instanceof DevaError) {
+        // The payer reported a definite failure.
+        rollbackReservation();
+        throw error;
+      }
+      // Unknown outcome (e.g. the response was lost): the payment may have
+      // gone through, so keep the spend recorded and do not retry the request.
+      throw new DevaError({
+        code: "x402_payment_outcome_unknown",
+        message: `x402 payment outcome unknown: ${error instanceof Error ? error.message : "payer failed"}`
+      });
     }
 
     if (!result.paid) {
@@ -257,6 +266,9 @@ export class DevaHttpClient {
     const url = this.buildUrl(options.path, options.query);
     const preparedBody = await prepareBody(options.body, options.method, url);
 
+    // Re-sending a POST can repeat work or charges (no idempotency key is sent),
+    // so POSTs are only retried for 429, where the server rejected the request.
+    const retryAllowed = options.retry ?? options.method !== "POST";
     let attempt = 0;
     let waitMs = 300;
     let paymentRetries = 0;
@@ -337,7 +349,11 @@ export class DevaHttpClient {
         const normalized = normalizeErrorEnvelope(response.status, payload);
         normalized.paymentChallenge = challenge;
 
-        if (RETRYABLE.has(response.status) && options.retry !== false && attempt < 3) {
+        if (
+          RETRYABLE.has(response.status) &&
+          (retryAllowed || (response.status === 429 && options.retry !== false)) &&
+          attempt < 3
+        ) {
           await sleep(waitMs);
           attempt += 1;
           waitMs *= 2;
@@ -352,7 +368,7 @@ export class DevaHttpClient {
       } catch (error) {
         const isAbort = error instanceof Error && error.name === "AbortError";
 
-        if (isAbort && options.retry !== false && attempt < 3) {
+        if (isAbort && retryAllowed && attempt < 3) {
           await sleep(waitMs);
           attempt += 1;
           waitMs *= 2;
@@ -363,7 +379,7 @@ export class DevaHttpClient {
           throw error;
         }
 
-        if (options.retry !== false && attempt < 3) {
+        if (retryAllowed && attempt < 3) {
           await sleep(waitMs);
           attempt += 1;
           waitMs *= 2;
