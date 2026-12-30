@@ -26,7 +26,9 @@ for (const [label, reply] of [
   ["a redirect", { status: 302, headers: { location: "https://elsewhere.example/submit" }, body: {} }],
   ["a 502", { status: 502, body: { code: "claim_submit_unconfirmed" } }],
   ["a 503 with a plain body", { status: 503, body: { raw: "upstream down" } }],
-  ["a 200 that is not JSON", { status: 200, body: undefined }]
+  ["a 200 that is not JSON", { status: 200, body: undefined }],
+  ["a 202 accepted", { status: 202, body: { signature: FAKE_TX } }],
+  ["a 408 timeout", { status: 408, body: {} }]
 ] as const) {
   test(`${label}: one submit, no payer call, settled once the chain shows the signed total`, async () => {
     const s = scenario(fixture(FEE), { submit: reply as any, landsOnSubmit: true, x402Payer: true });

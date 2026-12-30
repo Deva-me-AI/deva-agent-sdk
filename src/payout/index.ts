@@ -261,7 +261,7 @@ export class PayoutResource {
         message: "This server has no create-only link route yet, so nothing was linked. The old bind route is never used."
       });
     }
-    if (linked.status !== 200 || linked.redirected) {
+    if ((linked.status !== 200 && linked.status !== 201) || linked.redirected) {
       const refusal = parsePayoutError(linked.status, linked.body);
       if (linked.status === 409 && refusal.code === "payout_already_linked") {
         throw new PayoutError({
@@ -273,7 +273,7 @@ export class PayoutResource {
       }
       throw this.refused(linked, "the link request");
     }
-    const state = this.readState(linked, "the link endpoint");
+    const state = this.readState({ ...linked, status: 200 }, "the link endpoint");
     if (state.address !== signer.publicKey) {
       throw new PayoutError({
         code: "link_mismatch",
@@ -302,7 +302,11 @@ export class PayoutResource {
     if (readResult) return readResult;
     if (read.status !== 200 || read.redirected) throw this.refused(read, "the claimable read");
     const claimable = read.body;
-    if (!isRecord(claimable) || typeof claimable.claimant !== "string") throw invalid("the claimable endpoint");
+    if (!isRecord(claimable)) throw invalid("the claimable endpoint");
+    if (claimable.claimant === null || claimable.claimant === undefined) {
+      throw new PayoutError({ code: "payout_not_linked", message: "No payout address is linked to this agent. Call payout.link first. Nothing was signed." });
+    }
+    if (typeof claimable.claimant !== "string") throw invalid("the claimable endpoint");
     const cumulative = claimable.cumulative;
     if (!isRecord(cumulative)) return { status: "nothing_owed" };
     const owedNow = bigOrNull(cumulative.claimable_now, "The claimable read", "claimable_now");
@@ -500,7 +504,10 @@ export class PayoutResource {
     const refusal = parsePayoutError(response.status, response.body);
     const known = this.refusalToResult(refusal);
     if (known) return known;
-    if (response.status >= 500) return this.confirm(mine, amounts, `http_${response.status}`);
+    // A 5xx, a timeout status or any other success may mean the claim was accepted.
+    if (response.status >= 500 || response.status === 408 || (response.status > 200 && response.status < 300)) {
+      return this.confirm(mine, amounts, `http_${response.status}`, transactionOf(response.body));
+    }
     throw this.refused(response, "the claim submit");
   }
 

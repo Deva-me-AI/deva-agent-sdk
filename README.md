@@ -262,7 +262,7 @@ if (result.status === "settled") console.log(result.net, result.transaction);
 | `fee_exceeds_claim` | The fee would take the whole claim. |
 | `fee_above_limit` | The fee is above `maxFee` or the chain's cap. |
 | `stale` | A newer settlement landed, the lane changed, or the quote disagreed with the chain. Nothing was lost; call `claim` again. |
-| `unavailable` | A read failed, or the request never left. Nothing was signed or sent. |
+| `unavailable` | A read failed, so nothing was signed or sent; or the submit could not connect, so nothing was sent (the signer had already signed once). |
 | `karma_authorization_required` | The karma lane would charge karma and `allowKarma` was not `true`. |
 
 Other refusals (a missing scope, a rate limit, a sanctions block, a message that fails inspection) throw `PayoutError` with a stable `code`, the HTTP `status` and, for a 429, `retryAfterSeconds`. Payout settings for the chain reader and confirmation timing go in `new DevaClient({ payout: { ... } })`.

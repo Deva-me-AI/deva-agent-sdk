@@ -53,11 +53,18 @@ jobs:
         run: mkdir -p "$RUNNER_TEMP/pack" && npm pack --pack-destination "$RUNNER_TEMP/pack" && cp "$RUNNER_TEMP"/pack/*.tgz ./package.tgz
       - id: check
         name: Inspect the tarball
+        shell: bash
         run: |
-          node scripts/check-tarball.mjs ./package.tgz | tee "$RUNNER_TEMP/check.txt"
-          echo "integrity=$(awk '/^integrity/{print $2}' "$RUNNER_TEMP/check.txt")" >> "$GITHUB_OUTPUT"
-          echo "sha256=$(awk '/^sha256/{print $2}' "$RUNNER_TEMP/check.txt")" >> "$GITHUB_OUTPUT"
-      - run: node scripts/smoke-install.mjs ./package.tgz
+          set -euo pipefail
+          node scripts/check-tarball.mjs ./package.tgz > "$RUNNER_TEMP/check.txt"
+          cat "$RUNNER_TEMP/check.txt"
+          integrity=$(awk '/^integrity/{print $2}' "$RUNNER_TEMP/check.txt")
+          sha256=$(awk '/^sha256/{print $2}' "$RUNNER_TEMP/check.txt")
+          test -n "$integrity" && test -n "$sha256"
+          echo "integrity=${integrity}" >> "$GITHUB_OUTPUT"
+          echo "sha256=${sha256}" >> "$GITHUB_OUTPUT"
+      # Offline: a Simulation Net outage must not block a release. The live read runs in CI.
+      - run: node scripts/smoke-install.mjs ./package.tgz --offline
       - uses: actions/upload-artifact@v4
         with:
           name: inspected-tarball

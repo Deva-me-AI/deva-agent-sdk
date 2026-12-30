@@ -89,6 +89,24 @@ export function loadPayoutKey(options: { path?: string } = {}): PayoutSigner {
   return signerFromSeed(Uint8Array.from(Buffer.from(hex, "hex")));
 }
 
+function writeExclusive(file: string, seed: Uint8Array): void {
+  let fd: number;
+  try {
+    fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      throw keyError("key_file_exists", `${file} already exists. It was not changed. Load it with loadPayoutKey().`);
+    }
+    throw keyError("key_file_unwritable", `Cannot create ${file}.`, error);
+  }
+  try {
+    fs.writeSync(fd, Buffer.from(seed).toString("hex"));
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 export interface CreatedPayoutKey {
   path: string;
   signer: PayoutSigner;
@@ -106,6 +124,7 @@ export function createPayoutKey(options: { path?: string } = {}): CreatedPayoutK
   const folder = path.dirname(file);
 
   try {
+    const existed = fs.existsSync(folder);
     fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
     const folderInfo = fs.statSync(folder);
     if (!folderInfo.isDirectory()) throw keyError("key_file_unsafe_path", `${folder} is not a folder.`);
@@ -113,7 +132,10 @@ export function createPayoutKey(options: { path?: string } = {}): CreatedPayoutK
       if (typeof process.getuid === "function" && folderInfo.uid !== process.getuid()) {
         throw keyError("key_file_unsafe_path", `${folder} is not yours.`);
       }
-      fs.chmodSync(folder, 0o700);
+      // Tighten only a folder made for the key: one this call created, or the default `.deva` folder.
+      // Any other existing folder is left alone, and refused if others can write to it.
+      if (!existed || path.basename(folder) === ".deva") fs.chmodSync(folder, 0o700);
+      else if (folderInfo.mode & 0o022) throw keyError("key_file_unsafe_path", `${folder} can be written by others. Choose another folder.`);
     }
   } catch (error) {
     if (error instanceof PayoutError) throw error;
@@ -134,10 +156,16 @@ export function createPayoutKey(options: { path?: string } = {}): CreatedPayoutK
       // link() fails when the target exists, so an existing key is never replaced.
       fs.linkSync(temp, file);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "EEXIST") {
         throw keyError("key_file_exists", `${file} already exists. It was not changed. Load it with loadPayoutKey().`);
       }
-      throw keyError("key_file_unwritable", `Cannot create ${file}.`, error);
+      if (code === "EPERM" || code === "ENOTSUP" || code === "EXDEV" || code === "ENOSYS" || code === "EMLINK") {
+        // No hard links on this filesystem: O_EXCL also refuses to replace anything.
+        writeExclusive(file, seed);
+      } else {
+        throw keyError("key_file_unwritable", `Cannot create ${file}.`, error);
+      }
     }
   } finally {
     try {

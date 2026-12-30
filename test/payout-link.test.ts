@@ -64,6 +64,19 @@ test("the same address already linked: already_linked with its earning state, no
   }
 });
 
+test("a 201 from the link route is a link", async () => {
+  const signer = signerFromSeed(MINE_SEED);
+  const world = makeWorld({ route: server({ link: (request) => ({ status: 201, body: state(request.body.payout_pubkey, true) }) }).route });
+  assert.equal((await world.client.payout.link({ signer })).status, "linked");
+});
+
+test("claiming with no linked address says to link first and signs nothing", async () => {
+  const world = makeWorld({ route: () => ({ status: 200, body: { claimant: null, entries: [], total_amount: "0", cumulative: null, claim_terms: null } }) });
+  const counted = countingSigner(world, signerFromSeed(MINE_SEED).publicKey);
+  await assert.rejects(world.client.payout.claim({ signer: counted }), (error: any) => error.code === "payout_not_linked");
+  assert.equal(world.signs, 0);
+});
+
 test("a different address linked, even with earning false: throws, signs nothing, asks for nothing", async () => {
   for (const earning of [false, true]) {
     const world = makeWorld({ route: server({ linked: OTHER, earning }).route });

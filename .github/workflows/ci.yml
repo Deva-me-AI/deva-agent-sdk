@@ -40,7 +40,11 @@ jobs:
       - run: npm run build
       - run: mkdir -p "$RUNNER_TEMP/pack" && npm pack --pack-destination "$RUNNER_TEMP/pack"
       - run: node scripts/check-tarball.mjs "$RUNNER_TEMP"/pack/*.tgz
+        shell: bash
       - uses: actions/setup-node@v6
         with:
           node-version: ${{ matrix.node }}
+      - run: node scripts/smoke-install.mjs "$RUNNER_TEMP"/pack/*.tgz --offline
+      # A real read against Simulation Net. It may be down or reset, so it does not block.
       - run: node scripts/smoke-install.mjs "$RUNNER_TEMP"/pack/*.tgz
+        continue-on-error: true

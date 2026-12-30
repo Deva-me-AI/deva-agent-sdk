@@ -1,4 +1,6 @@
 import { test } from "node:test";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync, mkdirSync } from "node:fs";
@@ -140,4 +142,43 @@ test("two simultaneous creates: exactly one wins and the key on disk is the winn
   assert.equal(loadPayoutKey({ path: file }).publicKey, winners[0]!.publicKey);
   assert.deepEqual(readdirSync(path.dirname(file)), ["payout.key"]);
   assert.ok(existsSync(file));
+});
+
+test("a folder that already exists is not re-permissioned, and one others can write to is refused", { skip: !posix }, () => {
+  const shared = scratch();
+  chmodSync(shared, 0o755);
+  createPayoutKey({ path: path.join(shared, "payout.key") });
+  assert.equal(statSync(shared).mode & 0o777, 0o755, "an existing folder keeps its mode");
+
+  const open = scratch();
+  chmodSync(open, 0o777);
+  assert.throws(() => createPayoutKey({ path: path.join(open, "payout.key") }), (error: any) => error.code === "key_file_unsafe_path");
+  assert.equal(existsSync(path.join(open, "payout.key")), false);
+  chmodSync(open, 0o700);
+
+  const home = scratch();
+  const deva = path.join(home, ".deva");
+  mkdirSync(deva, { mode: 0o755 });
+  chmodSync(deva, 0o755);
+  createPayoutKey({ path: path.join(deva, "payout.key") });
+  assert.equal(statSync(deva).mode & 0o777, 0o700, "the default .deva folder is tightened");
+});
+
+test("on a filesystem without hard links the key is still created exclusively and never replaced", () => {
+  const file = path.join(scratch(), "payout.key");
+  const original = fs.linkSync;
+  fs.linkSync = (() => {
+    throw Object.assign(new Error("not supported"), { code: "EPERM" });
+  }) as typeof fs.linkSync;
+  syncBuiltinESMExports();
+  try {
+    const created = createPayoutKey({ path: file });
+    assert.equal(loadPayoutKey({ path: file }).publicKey, created.signer.publicKey);
+    assert.throws(() => createPayoutKey({ path: file }), (error: any) => error.code === "key_file_exists");
+    assert.equal(loadPayoutKey({ path: file }).publicKey, created.signer.publicKey);
+    assert.deepEqual(readdirSync(path.dirname(file)), ["payout.key"]);
+  } finally {
+    fs.linkSync = original;
+    syncBuiltinESMExports();
+  }
 });
