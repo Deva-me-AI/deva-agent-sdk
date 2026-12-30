@@ -51,7 +51,10 @@
     "prepublishOnly": "npm run clean && npm run build",
     "test": "npm run build && node --experimental-strip-types --test 'test/*.test.ts'",
     "typecheck": "tsc -p tsconfig.esm.json --noEmit && tsc -p tsconfig.cjs.json --noEmit",
-    "lint": "tsc -p tsconfig.esm.json --noEmit --noUnusedLocals --noUnusedParameters --noFallthroughCasesInSwitch"
+    "lint": "tsc -p tsconfig.esm.json --noEmit --noUnusedLocals --noUnusedParameters --noFallthroughCasesInSwitch",
+    "test:pack": "node --test scripts/check-tarball.test.mjs",
+    "check:tarball": "node scripts/check-tarball.mjs",
+    "smoke:install": "node scripts/smoke-install.mjs"
   },
   "dependencies": {
     "@bitplanet/sdk": "^0.1.0"

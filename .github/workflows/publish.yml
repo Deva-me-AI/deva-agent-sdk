@@ -1,6 +1,9 @@
 ---
 name: Publish to NPM
 
+# Builds once, inspects the tarball, and publishes that exact file.
+# Nothing is rebuilt between the check and the publish.
+
 on:
   push:
     tags:
@@ -8,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       dry-run:
-        description: 'Run without actually publishing to NPM'
+        description: 'Run the checks and a dry run without publishing to NPM'
         type: boolean
         required: false
         default: true
@@ -17,39 +20,79 @@ permissions:
   contents: read
 
 jobs:
+  pack:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      integrity: ${{ steps.check.outputs.integrity }}
+      sha256: ${{ steps.check.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      - id: meta
+        name: Tag must match package.json
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match package.json version ${version}" >&2
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      - name: The Bitplanet SDK must already be on the public registry
+        run: |
+          range=$(node -p "require('./package.json').dependencies['@bitplanet/sdk']")
+          npm view "@bitplanet/sdk@${range}" version
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run test:pack
+      - name: Pack once
+        run: mkdir -p "$RUNNER_TEMP/pack" && npm pack --pack-destination "$RUNNER_TEMP/pack" && cp "$RUNNER_TEMP"/pack/*.tgz ./package.tgz
+      - id: check
+        name: Inspect the tarball
+        run: |
+          node scripts/check-tarball.mjs ./package.tgz | tee "$RUNNER_TEMP/check.txt"
+          echo "integrity=$(awk '/^integrity/{print $2}' "$RUNNER_TEMP/check.txt")" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(awk '/^sha256/{print $2}' "$RUNNER_TEMP/check.txt")" >> "$GITHUB_OUTPUT"
+      - run: node scripts/smoke-install.mjs ./package.tgz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inspected-tarball
+          path: package.tgz
+          if-no-files-found: error
+
   publish:
+    needs: pack
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write # OIDC for npm publishing
     steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: '24'
-          cache: 'npm'
           registry-url: 'https://registry.npmjs.org'
-          # node 24 ships with oidc support (npm CLI >= 11.5.1)
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Build + test
-        run: npm test
-        # `npm test` runs the full build (ESM + CJS) then the node test suite
-
+      - uses: actions/download-artifact@v4
+        with:
+          name: inspected-tarball
+      - name: The file is the file that was inspected
+        run: |
+          echo "${{ needs.pack.outputs.sha256 }}  package.tgz" | sha256sum --check
       - name: Publish (dry-run)
-        if: ${{ inputs.dry-run }}
-        run: npm publish --dry-run
-
-      - name: Publish
-        if: ${{ !inputs.dry-run }}
-        run: npm publish
-      # publishConfig.access = "public" in package.json handles scoped access.
-      # OIDC authentication is used automatically by npm CLI 11.5.1+
-      # No NPM_TOKEN secret needed — configure the Trusted Publisher on the
-      # package settings at npmjs.com after the first (manual) publish.
-      # See: https://docs.npmjs.com/trusted-publishers
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
+        run: npm publish ./package.tgz --access public --dry-run
+      - name: Publish the inspected tarball
+        if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.dry-run) }}
+        run: npm publish ./package.tgz --access public
+      - name: The registry holds the file that was inspected
+        if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.dry-run) }}
+        run: |
+          for attempt in 1 2 3 4 5 6; do
+            published=$(npm view "@deva-me/agent-sdk@${{ needs.pack.outputs.version }}" dist.integrity 2>/dev/null || true)
+            [ -n "$published" ] && break
+            sleep 10
+          done
+          test "$published" = "${{ needs.pack.outputs.integrity }}" || { echo "registry integrity ${published} does not match ${{ needs.pack.outputs.integrity }}" >&2; exit 1; }

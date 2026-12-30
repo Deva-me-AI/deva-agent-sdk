@@ -442,7 +442,7 @@ export class PayoutResource {
     return this.submit(transport, apiKey, mine, amounts, blockhash, toHex(signature));
   }
 
-  /** Content-server and relayer refusals that are results, not exceptions. */
+  /** API and relayer refusals that are results, not exceptions. */
   private refusalResult(response: PayoutResponse): ClaimResult | undefined {
     if (response.redirected || response.status < 400) return undefined;
     const refusal = parsePayoutError(response.status, response.body);

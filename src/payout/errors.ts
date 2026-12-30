@@ -36,7 +36,7 @@ export class PayoutError extends DevaError {
   }
 }
 
-/** A refusal read from content-server's array or object errors, or the relayer's `code`. */
+/** A refusal read from the API's array or object errors, or the relayer's `code`. */
 export interface PayoutRefusal {
   status: number;
   /** Stable reason, from `code` or `error`. Undefined when the body names none. */
@@ -78,7 +78,7 @@ function refusalObject(body: unknown): Record<string, unknown> {
 }
 
 /**
- * Reads a payout refusal. content-server answers with an array (`[{"error": "..."}]`),
+ * Reads a payout refusal. The API answers with an array (`[{"error": "..."}]`),
  * a bare object, an OpenAI-style `{error: {code}}` or `{detail: {code}}`; the relayer
  * answers with a top-level `code`. The code is matched, never the status.
  */
