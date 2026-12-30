@@ -90,6 +90,11 @@ test("a lane change after prepare is a stale result with no resubmit", async () 
   expectOneSubmit(s);
 });
 
+test("a NaN timeout or confirmation setting falls back to the defaults instead of aborting at once", async () => {
+  const s = scenario(fixture(FEE), { payout: { submitTimeoutMs: Number.NaN, confirmReads: Number.NaN, confirmDelayMs: Number.NaN } });
+  assert.equal(((await s.run()) as any).status, "settled");
+});
+
 test("the submit carries the lane that was signed", async () => {
   const s = scenario(fixture(FEE));
   await s.run();

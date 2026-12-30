@@ -80,7 +80,7 @@ export function loadPayoutKey(options: { path?: string } = {}): PayoutSigner {
     }
     const folder = fs.statSync(path.dirname(file));
     if (folder.mode & 0o022) {
-      throw keyError("key_file_insecure", `The folder holding ${file} can be written by others. Run: chmod 700 ${path.dirname(file)}`);
+      throw keyError("key_file_insecure", `The folder holding ${file} can be written by others. Keep the key in a folder only you can write to.`);
     }
   }
 
@@ -102,6 +102,14 @@ function writeExclusive(file: string, seed: Uint8Array): void {
   try {
     fs.writeSync(fd, Buffer.from(seed).toString("hex"));
     fs.fsyncSync(fd);
+  } catch (error) {
+    // Never leave an empty or partial key behind: it would block every later create.
+    try {
+      fs.unlinkSync(file);
+    } catch {
+      // Already gone.
+    }
+    throw keyError("key_file_unwritable", `Cannot write ${file}.`, error);
   } finally {
     fs.closeSync(fd);
   }

@@ -87,7 +87,7 @@ export function parsePayoutError(status: number, body: unknown): PayoutRefusal {
   const nested = isRecord(root.error) ? root.error : isRecord(root.detail) ? root.detail : undefined;
 
   const pick = (key: string): unknown => root[key] ?? nested?.[key];
-  const code = text(root.code) ?? text(nested?.code) ?? text(root.error) ?? text(nested?.error) ?? text(root.detail);
+  const code = text(root.code) ?? text(nested?.code) ?? text(root.error) ?? text(nested?.error);
   const message =
     text(nested?.message) ?? text(root.message) ?? (typeof root.detail === "string" ? text(root.detail) : undefined);
 

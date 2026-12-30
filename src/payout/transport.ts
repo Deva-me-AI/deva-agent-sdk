@@ -79,7 +79,9 @@ export async function payoutRequest(
 
     let response: Response;
     try {
-      response = await transport.fetch(`${transport.baseUrl}${path}`, {
+      // Called without the transport as `this`: a browser's fetch throws when called on another object.
+      const doFetch = transport.fetch;
+      response = await doFetch(`${transport.baseUrl}${path}`, {
         method,
         headers,
         body: options.body === undefined ? undefined : JSON.stringify(options.body),

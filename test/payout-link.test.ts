@@ -110,6 +110,24 @@ test("a server without the create-only route fails the request and never falls b
   }
 });
 
+test("a 404 with a named refusal is reported as that refusal, not as a missing route", async () => {
+  const world = makeWorld({ route: server({ link: () => ({ status: 404, body: [{ error: "challenge_not_found" }] }) }).route });
+  const counted = countingSigner(world, signerFromSeed(MINE_SEED).publicKey);
+  await assert.rejects(world.client.payout.link({ signer: counted }), (error: any) => error.code === "challenge_not_found");
+});
+
+test("a failed read-back after a dropped link request keeps the link request's own error", async () => {
+  const world = makeWorld({
+    route: (request) => {
+      if (request.path.endsWith("/link")) return "drop";
+      if (request.path === "/v1/agents/payout" && world.count("/v1/agents/payout") > 1) return { status: 503, body: {} };
+      return server({}).route(request);
+    }
+  });
+  const signer = signerFromSeed(MINE_SEED);
+  await assert.rejects(world.client.payout.link({ signer }), (error: any) => error.code === "request_failed" && /link/.test(error.message));
+});
+
 test("two simultaneous links of different wallets: only the first lands, the second is refused", async () => {
   const winner = server({});
   let first = true;

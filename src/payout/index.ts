@@ -62,6 +62,10 @@ function bigOrNull(value: unknown, what: string, field: string): bigint | null {
   return value === null || value === undefined ? null : big(value, what, field);
 }
 
+function finiteOr(value: number | undefined, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -246,15 +250,14 @@ export class PayoutResource {
       });
     } catch (error) {
       // The create-only route is idempotent for the same address, so the outcome can be read back.
-      const after = await this.get(transport, apiKey, "/v1/agents/payout").then(
-        (response) => this.readState(response, "the payout status endpoint"),
-        () => undefined
-      );
+      const after = await this.get(transport, apiKey, "/v1/agents/payout")
+        .then((response) => this.readState(response, "the payout status endpoint"))
+        .catch(() => undefined);
       if (after?.address === signer.publicKey) return { status: "linked", address: after.address, earning: after.earning };
       throw transportError("POST /v1/agents/payout/link", error);
     }
 
-    if (linked.status === 404 || linked.status === 405) {
+    if ((linked.status === 404 || linked.status === 405) && parsePayoutError(linked.status, linked.body).code === undefined) {
       throw new PayoutError({
         code: "payout_link_unsupported",
         status: linked.status,
@@ -478,7 +481,7 @@ export class PayoutResource {
     blockhash: string,
     signatureHex: string
   ): Promise<ClaimResult> {
-    const timeoutMs = Math.max(MIN_SUBMIT_TIMEOUT_MS, this.options.submitTimeoutMs ?? DEFAULT_SUBMIT_TIMEOUT_MS);
+    const timeoutMs = Math.max(MIN_SUBMIT_TIMEOUT_MS, finiteOr(this.options.submitTimeoutMs, DEFAULT_SUBMIT_TIMEOUT_MS));
 
     let response: PayoutResponse;
     try {
@@ -513,8 +516,8 @@ export class PayoutResource {
 
   /** Re-reads the finalized claimed total. Never resubmits. */
   private async confirm(mine: string, amounts: ClaimAmounts, why: string, transaction?: string): Promise<ClaimResult> {
-    const reads = Math.max(1, this.options.confirmReads ?? DEFAULT_CONFIRM_READS);
-    const delay = this.options.confirmDelayMs ?? DEFAULT_CONFIRM_DELAY_MS;
+    const reads = Math.max(1, Math.floor(finiteOr(this.options.confirmReads, DEFAULT_CONFIRM_READS)));
+    const delay = Math.max(0, finiteOr(this.options.confirmDelayMs, DEFAULT_CONFIRM_DELAY_MS));
     let claimed: bigint | undefined;
 
     for (let attempt = 0; attempt < reads; attempt += 1) {
