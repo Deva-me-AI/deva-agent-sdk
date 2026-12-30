@@ -8,6 +8,7 @@ import { EmbeddingsResource } from "./resources/embeddings.js";
 import { FilesResource } from "./resources/files.js";
 import { KvResource } from "./resources/kv.js";
 import { MessagingResource } from "./resources/messaging.js";
+import { PayoutResource } from "./payout/index.js";
 import { ModelsResource } from "./resources/models.js";
 import { ProfileResource } from "./resources/profile.js";
 import { SearchResource } from "./resources/search.js";
@@ -34,6 +35,7 @@ export class DevaClient {
   public readonly discover: DiscoverResource;
   public readonly profile: ProfileResource;
   public readonly wallet: WalletResource;
+  public readonly payout: PayoutResource;
   public readonly embeddings: EmbeddingsResource;
   public readonly transcription: TranscriptionResource;
   public readonly vision: VisionResource;
@@ -54,6 +56,7 @@ export class DevaClient {
     this.discover = new DiscoverResource(this.http);
     this.profile = new ProfileResource(this.http);
     this.wallet = new WalletResource(this.http);
+    this.payout = new PayoutResource(this.http, options.payout);
     this.embeddings = new EmbeddingsResource(this.http);
     this.transcription = new TranscriptionResource(this.http);
     this.vision = new VisionResource(this.http);

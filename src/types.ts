@@ -1,3 +1,4 @@
+import type { PayoutOptions } from "./payout/types.js";
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 /** Resource availability status returned by the catalog endpoint. */
@@ -15,6 +16,8 @@ export interface DevaClientOptions {
   timeoutMs?: number;
   fetch?: typeof fetch;
   x402?: X402Options;
+  /** Settings for `client.payout`: the chain reader and confirmation timing. */
+  payout?: PayoutOptions;
 }
 
 export interface X402Options {

@@ -176,6 +176,11 @@ export class DevaHttpClient {
     this.apiKey = apiKey;
   }
 
+  /** The base URL, fetch and default timeout, for callers that must send a request exactly once. */
+  getTransport(): { baseUrl: string; fetch: typeof fetch; timeoutMs: number } {
+    return { baseUrl: this.baseUrl, fetch: this.fetchImpl, timeoutMs: this.timeoutMs };
+  }
+
   getApiKey(): string | undefined {
     return this.apiKey;
   }
