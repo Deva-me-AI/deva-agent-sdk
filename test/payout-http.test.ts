@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { createServer } from "node:http";
-import { payoutRequest } from "../dist/esm/payout/transport.js";
+import { DevaClient } from "../dist/esm/index.js";
+import { payoutRequest, useSubmitStream } from "../dist/esm/payout/transport.js";
 
-test("421 receives one fixed-length JSON submit", async () => {
+test("421 receives one fixed-length JSON submit after global fetch is wrapped", async () => {
   const posts = [];
   const server = createServer(async (req, res) => {
     let data = "";
@@ -14,13 +15,17 @@ test("421 receives one fixed-length JSON submit", async () => {
     res.writeHead(421).end("{}");
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const original = globalThis.fetch;
   try {
     const baseUrl = "http://127.0.0.1:" + server.address().port;
     const body = { signature: "test" };
-    await payoutRequest({ baseUrl, fetch, timeoutMs: 65000 }, "test", "POST", "/v1/agents/payout/claim/submit", { body });
+    const client = new DevaClient({ apiBase: baseUrl });
+    globalThis.fetch = (...args) => original(...args);
+    await payoutRequest(client["http"].getTransport(), "test", "POST", "/v1/agents/payout/claim/submit", { body });
     const json = JSON.stringify(body);
     assert.deepEqual(posts, [["POST", "application/json", String(json.length), json]]);
   } finally {
+    globalThis.fetch = original;
     server.close();
     server.closeAllConnections();
   }
@@ -33,7 +38,7 @@ test("custom fetch receives exact JSON for submit", async () => {
     sent = init;
     return new Response("{}");
   };
-  await payoutRequest({ baseUrl: "https://example.test", fetch: custom, timeoutMs: 65000 },
+  await payoutRequest({ baseUrl: "https://example.test", fetch: custom, streamSubmit: useSubmitStream(custom), timeoutMs: 65000 },
     "test", "POST", "/v1/agents/payout/claim/submit", { body });
   assert.equal(sent?.body, JSON.stringify(body));
   assert.equal(new Headers(sent?.headers).has("content-length"), false);
@@ -51,7 +56,7 @@ test("browser, renderer and process shim get JSON even with global fetch", async
       return new Response("{}");
     };
     runInNewContext(source, { ...globals, exports, fetch, AbortController, setTimeout, clearTimeout, TextEncoder, ReadableStream });
-    await exports.payoutRequest({ baseUrl: "https://example.test", fetch, timeoutMs: 65000 },
+    await exports.payoutRequest({ baseUrl: "https://example.test", fetch, streamSubmit: exports.useSubmitStream(fetch), timeoutMs: 65000 },
       "test", "POST", "/v1/agents/payout/claim/submit", { body: {} });
     assert.equal(sent, "{}");
   }

@@ -42,6 +42,10 @@ const FEE_LANE = "claim_with_fee_deduction" as const;
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+function validAddress(value: unknown): boolean {
+  return typeof value === "string" && value.length <= 44 && !!base58DecodeExact(value, 32);
+}
+
 function invalid(what: string): PayoutError {
   return new PayoutError({
     code: "invalid_response",
@@ -253,6 +257,7 @@ export class PayoutResource {
       if (linked.redirected || linked.status >= 500 || linked.status === 408 || (linked.status > 201 && linked.status < 300)) throw new Error("Unclear link response");
       if (linked.status === 200 || linked.status === 201) {
         const state = this.readState({ ...linked, status: 200 }, "the link endpoint");
+        if (!validAddress(state.address)) throw new Error("Unclear link address");
         if (state.address === signer.publicKey) return { status: "linked", address: state.address, earning: state.earning };
         throw new PayoutError({ code: "link_mismatch", message: "A signature was sent, but the server returned a different address. Check payout.status()." });
       }
@@ -262,7 +267,14 @@ export class PayoutResource {
         .then((response) => this.readState(response, "the payout status endpoint"))
         .catch(() => undefined);
       if (after?.address === signer.publicKey) return { status: "linked", address: after.address, earning: after.earning };
+      // A custom fetch may include credentials or the signature in its original exception.
+      if (error instanceof PayoutTransportError) {
+        error = new PayoutTransportError(error.message, error.sent, error.timedOut);
+      } else if (!(error instanceof PayoutError)) {
+        error = new Error("Unclear link response");
+      }
       throw new PayoutError({
+        cause: error,
         code: error instanceof PayoutError && error.code ? error.code : "request_failed",
         message: "The link message was signed and a signature was sent. The outcome is unknown. Check payout.status() before trying again."
       });
@@ -348,6 +360,10 @@ export class PayoutResource {
     let claimedOnChain: bigint;
     try {
       const { paused, maxClaimFee, mint, vault, proofStager } = await chain.getEmissionConfig();
+      if (typeof paused !== "boolean" || typeof maxClaimFee !== "bigint" || maxClaimFee < 0n ||
+          !validAddress(mint) || !validAddress(vault) || !validAddress(proofStager)) {
+        return { status: "unavailable", reason: "chain_unreadable" };
+      }
       config = { paused, maxClaimFee, mint, vault, proofStager };
       claimedOnChain = await readClaimedTotal(chain, mine);
     } catch (error) {
@@ -542,7 +558,7 @@ export class PayoutResource {
     const refusal = parsePayoutError(response.status, response.body);
     const known = this.refusalToResult(refusal);
     if (known) return known;
-    throw this.refused(response, "the claim submit");
+    throw this.refused(response, "A signature was sent. The claim submit");
   }
 
   /** Re-reads the finalized claimed total. Never resubmits. */

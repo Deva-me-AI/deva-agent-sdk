@@ -250,3 +250,34 @@ test("signed link errors distinguish mismatch, changed binding and refusals", as
     assert.equal(world.count("/v1/agents/payout"), 1);
   }
 });
+
+for (const landed of [true, false]) {
+  test(`null link address triggers read-back, landed=${landed}`, async () => {
+    const signer = signerFromSeed(MINE_SEED);
+    const s = server({ link: () => {
+      if (landed) s.setLinked(signer.publicKey);
+      return { status: 200, body: state(null) };
+    } });
+    const world = makeWorld({ route: s.route });
+    const result = world.client.payout.link({ signer });
+    if (landed) assert.equal((await result).status, "linked");
+    else await assert.rejects(result, /outcome is unknown/);
+    assert.equal(world.requests.filter(r => r.method === "GET").length, 2);
+  });
+}
+
+test("unknown link outcome keeps a safe cause", async () => {
+  let secret = "";
+  const s = server({ link: ({ apiKey, body }) => {
+    secret = body.signature;
+    throw new Error(apiKey + secret);
+  } });
+  const world = makeWorld({ route: s.route });
+  await assert.rejects(world.client.payout.link({ signer: signerFromSeed(MINE_SEED) }), (error: any) => {
+    assert.match(error.cause.message, /did not complete/);
+    assert.ok(secret);
+    assert.equal(error.cause.cause, undefined);
+    assert.ok(!error.cause.stack.includes(secret) && !error.cause.stack.includes("key-one"));
+    return true;
+  });
+});

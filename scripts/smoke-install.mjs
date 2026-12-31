@@ -34,7 +34,7 @@ try {
 
   // Exercise the installed transport against a real 421 response on each Node version.
   const transport = path.join(dir, "node_modules/@deva-me/agent-sdk/dist/esm/payout/transport.js");
-  const { payoutRequest } = await import(pathToFileURL(transport).href);
+  const { payoutRequest, useSubmitStream } = await import(pathToFileURL(transport).href);
   const posts = [];
   const server = createServer(async (req, res) => {
     const chunks = [];
@@ -48,7 +48,7 @@ try {
     const route = "/v1/agents/payout/claim/submit";
     const body = { signature: "test" };
     const json = JSON.stringify(body);
-    const answer = await payoutRequest({ baseUrl, fetch, timeoutMs: 65000 }, "test", "POST", route, { body });
+    const answer = await payoutRequest({ baseUrl, fetch, streamSubmit: useSubmitStream(fetch), timeoutMs: 65000 }, "test", "POST", route, { body });
     assert.equal(answer.status, 421);
     assert.deepEqual(posts, [["POST", route, String(Buffer.byteLength(json)), json]]);
     console.log("421: one fixed-length JSON submit");
@@ -72,7 +72,7 @@ try {
     const signer = { publicKey: claimant, sign() { throw new Error("must not sign"); } };
   `;
   const read = offline
-    ? `const chain = { getEmissionConfig: async () => ({ mint: claimant, vault: claimant, maxClaimFee: 1n, proofStager: claimant }), getClaimProgress: async () => ({ claimant, claimedTotal: 0n }) };`
+    ? `const chain = { getEmissionConfig: async () => ({ paused: false, mint: claimant, vault: claimant, maxClaimFee: 1n, proofStager: claimant }), getClaimProgress: async () => ({ claimant, claimedTotal: 0n }) };`
     : `const chain = undefined;`;
   const check = `
     const payout = { ${offline ? "chain" : ""} };

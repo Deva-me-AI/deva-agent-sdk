@@ -133,9 +133,13 @@ export function createPayoutKey(options: { path?: string } = {}): CreatedPayoutK
 
   const seed = randomBytes(32);
   const temp = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  let opened = false;
+  let created = false;
   try {
     const fd = fs.openSync(temp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+    opened = true;
     try {
+      if (posix) fs.fchmodSync(fd, 0o600);
       writeSeed(fd, seed);
       fs.fsyncSync(fd);
     } finally {
@@ -144,6 +148,7 @@ export function createPayoutKey(options: { path?: string } = {}): CreatedPayoutK
     try {
       // link() fails when the target exists, so an existing key is never replaced.
       fs.linkSync(temp, file);
+      created = true;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === "EEXIST") {
@@ -151,11 +156,19 @@ export function createPayoutKey(options: { path?: string } = {}): CreatedPayoutK
       }
       throw keyError("key_file_unwritable", `Cannot create ${file} atomically. Choose a writable folder on a filesystem that supports hard links.`, error);
     }
+  } catch (error) {
+    if (error instanceof PayoutError) throw error;
+    throw keyError("key_file_unwritable", `Cannot write the temporary key file for ${file}.`, error);
   } finally {
-    try {
-      fs.unlinkSync(temp);
-    } catch {
-      // The temporary name is gone or was never created.
+    if (opened) {
+      try {
+        fs.unlinkSync(temp);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+          const outcome = created ? `${file} was created.` : `${file} was not created by this call.`;
+          throw keyError("key_file_unwritable", `${outcome} Delete ${temp} because it contains a key.`, error);
+        }
+      }
     }
   }
 

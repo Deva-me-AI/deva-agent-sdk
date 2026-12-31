@@ -250,7 +250,7 @@ if (result.status === "settled") console.log(result.net, result.transaction);
   2. checks the quoted amounts against the chain, and the fee against the lower of `maxFee` and the chain's cap;
   3. inspects the exact bytes to sign (accounts, signers, programs, amounts, fee) and signs only those;
   4. calls `fetch` once for submit, with retries, x402 payment replay and redirects disabled.
-- **Transport.** Node’s built-in `fetch` gets a one-shot stream to prevent replay on HTTP 421. Browsers and custom `fetch` implementations get a JSON string and control how often they send it. Disable retries in your custom transport.
+- **Transport.** Node’s built-in `fetch` gets a one-shot stream to prevent replay on HTTP 421. Browsers and custom `fetch` implementations get a JSON string and control how often they send it. Disable retries in your custom transport. If a library that cannot send web streams replaced global fetch before you created the client, pass `fetch: (url, init) => globalThis.fetch(url, init)`.
 - **Fees and karma.** On the fee lane the relay fee comes out of the BIP claimed (a zero fee needs no permission). On the lane that charges karma, `claim` returns `karma_authorization_required` unless you pass `allowKarma: true`.
 - **Results.** Amounts are `bigint` in base units (9 decimals).
 

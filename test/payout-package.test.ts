@@ -87,3 +87,9 @@ test("node16 resolves both entries for import and require", async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("fetch wrapper for stream-incompatible globals is documented", () => {
+  for (const file of ["README.md", "src/types.ts"]) {
+    assert.ok(readFileSync(new URL("../" + file, import.meta.url), "utf8").includes("fetch: (url, init) => globalThis.fetch(url, init)"));
+  }
+});

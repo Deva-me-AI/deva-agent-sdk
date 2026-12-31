@@ -250,3 +250,40 @@ for (const code of ["EINVAL", "ENOTSUP", "EIO"]) {
     }
   });
 }
+
+test("temporary key failures report unwritable files and leftover keys", () => {
+  for (const method of ["openSync", "writeSync", "fsyncSync", "unlinkSync"] as const) {
+    const file = path.join(scratch(), "key");
+    const original = fs[method];
+    try {
+      fs[method] = () => { throw new Error("disk error"); };
+      syncBuiltinESMExports();
+      assert.throws(() => createPayoutKey({ path: file }), (error: any) => {
+        assert.equal(error.code, "key_file_unwritable");
+        if (method === "unlinkSync") {
+          assert.match(error.message, /was created/);
+          assert.match(error.message, /delete/i);
+          const temp = readdirSync(path.dirname(file)).find(name => name.endsWith(".tmp"));
+          assert.ok(temp && error.message.includes(path.join(path.dirname(file), temp)));
+        }
+        return true;
+      });
+    } finally {
+      fs[method] = original;
+      syncBuiltinESMExports();
+      fs.rmSync(path.dirname(file), { recursive: true });
+    }
+  }
+});
+
+test("restrictive umask still produces a readable 0600 key", { skip: !posix }, () => {
+  const file = path.join(scratch(), "key");
+  const previous = process.umask(0o777);
+  try {
+    const created = createPayoutKey({ path: file });
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    assert.equal(loadPayoutKey({ path: file }).publicKey, created.signer.publicKey);
+  } finally {
+    process.umask(previous);
+  }
+});

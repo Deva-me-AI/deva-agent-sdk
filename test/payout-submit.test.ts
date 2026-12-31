@@ -67,13 +67,13 @@ test("a payable 402 with a payer configured: one submit, zero payer calls, an er
       body: { x402Version: 1, accepts: [{ scheme: "exact", network: "base", maxAmountRequired: "1000", payTo: "0x0000000000000000000000000000000000000001", asset: "USDC" }] }
     }
   });
-  await assert.rejects(s.run(), (error: any) => error instanceof PayoutError && error.status === 402);
+  await assert.rejects(s.run(), (error: any) => error instanceof PayoutError && error.status === 402 && /signature was sent/i.test(error.message));
   expectOneSubmit(s);
 });
 
 test("a 429: one submit, zero payer calls, a rate-limit error with the wait, no retry", async () => {
   const s = scenario(fixture(FEE), { x402Payer: true, submit: { status: 429, headers: { "retry-after": "7" }, body: { error: { code: "rate_limited", message: "slow down" } } } });
-  await assert.rejects(s.run(), (error: any) => error instanceof PayoutError && error.status === 429 && error.code === "rate_limited" && error.retryAfterSeconds === 7);
+  await assert.rejects(s.run(), (error: any) => error instanceof PayoutError && error.status === 429 && /signature was sent/i.test(error.message) && error.code === "rate_limited" && error.retryAfterSeconds === 7);
   expectOneSubmit(s);
 });
 
@@ -121,7 +121,7 @@ for (const [label, reply, code] of [
 
 test("a refused submit that is not a known result throws and is never retried", async () => {
   const s = scenario(fixture(FEE), { submit: { status: 403, body: { error: "RPID_HALTED" } } });
-  await assert.rejects(s.run(), (error: any) => error instanceof PayoutError && error.code === "RPID_HALTED" && error.status === 403);
+  await assert.rejects(s.run(), (error: any) => error instanceof PayoutError && error.code === "RPID_HALTED" && error.status === 403 && /signature was sent/i.test(error.message));
   expectOneSubmit(s);
 });
 
@@ -476,5 +476,19 @@ test("transaction ids decode to exactly 64 bytes", async () => {
     const signature = "1".repeat(size);
     const s = scenario(fixture(FEE), { submit: { status: 200, body: { signature } } });
     assert.equal((await s.run()).transaction, size === 64 ? signature : undefined);
+  }
+});
+
+test("missing or invalid chain config prevents signing", async () => {
+  for (const [field, bad] of Object.entries({ paused: 0, maxClaimFee: -1n, mint: "1", vault: "0", proofStager: "1".repeat(33) })) {
+    for (const value of [undefined, bad]) {
+      const s = scenario(fixture(FEE), { configEdit(config) {
+        if (value === undefined) delete config[field];
+        else config[field] = value;
+        return config;
+      } });
+      assert.equal((await s.run()).status, "unavailable", field);
+      assert.equal(s.world.signs, 0, field);
+    }
   }
 });
