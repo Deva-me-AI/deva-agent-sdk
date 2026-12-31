@@ -69,4 +69,27 @@ for (const [name, change, expected] of [
   });
 }
 
+test("inspection and hash consume one snapshot", async () => {
+  const fs = (await import("node:fs")).default;
+  const { createHash } = await import("node:crypto");
+  const file = pack(root, "snapshot");
+  const expected = createHash("sha256").update(readFileSync(file)).digest("hex");
+  const fd = fs.openSync(file, "r");
+  try {
+    const result = inspectTarball(fd);
+    assert.deepEqual(result.problems, []);
+    assert.equal(result.sha256, expected);
+  } finally {
+    fs.closeSync(fd);
+  }
+});
+
+test("browser check rejects bare CommonJS builtins", async () => {
+  const { checkBrowserBundle } = await import("./browser-check.mjs");
+  for (const source of ['require("fs")', "require( 'crypto' )", 'import "node:path"']) {
+    assert.throws(() => checkBrowserBundle(source), /Node module/);
+  }
+  checkBrowserBundle('require("other")');
+});
+
 test("cleanup", () => rmSync(work, { recursive: true, force: true }));

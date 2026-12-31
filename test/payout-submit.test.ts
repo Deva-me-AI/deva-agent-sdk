@@ -108,7 +108,8 @@ for (const [label, reply, code] of [
   ["nothing_owed from the relayer", { status: 409, body: { code: "nothing_owed" } }, "nothing_owed"],
   ["claim_below_minimum", { status: 409, body: [{ error: "claim_below_minimum", claimable_now: "100", minimum: "500", fee: "10" }] }, "claim_below_minimum"],
   ["fee_exceeds_claim", { status: 409, body: { code: "fee_exceeds_claim" } }, "fee_exceeds_claim"],
-  ["claim_progress_unavailable", { status: 503, body: [{ error: "claim_progress_unavailable" }] }, "unavailable"]
+  ["claim_progress_unavailable", { status: 503, body: [{ error: "claim_progress_unavailable" }] }, "settled"],
+  ["timeout with known code", { status: 408, body: { code: "nothing_owed" } }, "settled"]
 ] as const) {
   test(`submit answer ${label} is a result, not an exception`, async () => {
     const s = scenario(fixture(FEE), { submit: reply as any });
@@ -156,12 +157,12 @@ test("a 200 that never shows on the chain is unconfirmed, not settled", async ()
 });
 
 test("the submit waits at least 65 seconds and the configured time is never lowered below that", async (t) => {
-  for (const configured of [undefined, 1_000, 90_000]) {
+  for (const configured of [undefined, 1_000, 90_000, 2 ** 32]) {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const s = scenario(fixture(FEE), { submit: "hang", landsOnSubmit: false, payout: { confirmReads: 1, ...(configured === undefined ? {} : { submitTimeoutMs: configured }) } });
     const running = s.run();
     await flush(s);
-    const floor = Math.max(65_000, configured ?? 70_000);
+    const floor = Math.min(2_147_483_647, Math.max(65_000, configured ?? 70_000));
     t.mock.timers.tick(64_999);
     await flush(s);
     assert.equal(s.world.submits, 1);
@@ -353,3 +354,68 @@ test("without an API key nothing is requested", async () => {
 });
 
 mock.timers.reset();
+
+test("claim snapshots consent, signer and chain once", async () => {
+  for (const name of [FEE, KARMA]) {
+    const s = scenario(fixture(name));
+    const input = { signer: s.signer, maxFee: 0n, allowKarma: false };
+    const pending = s.world.client.payout.claim(input);
+    input.maxFee = 999999999n;
+    input.allowKarma = true;
+    assert.equal((await pending).status, name === FEE ? "fee_above_limit" : "karma_authorization_required");
+    assert.equal(s.world.signs, 0);
+  }
+  const s = scenario(fixture(FEE));
+  const reads = new Set();
+  const once = (key, value) => {
+    assert.ok(!reads.has(key), key);
+    reads.add(key);
+    return value;
+  };
+  const payout = s.world.client.payout;
+  Object.defineProperty(payout.options, "chain", { get: () => once("chain", s.chain) });
+  const result = await payout.claim({
+    get maxFee() { return once("fee", undefined); },
+    get allowKarma() { return once("karma", false); },
+    signer: {
+      get publicKey() { return once("key", s.signer.publicKey); },
+      get sign() { return once("sign", s.signer.sign); }
+    }
+  });
+  assert.equal(result.status, "settled");
+  assert.equal(reads.size, 5);
+});
+
+test("claimable requires explicit nulls", async () => {
+  for (const body of [{}, { claimant: fixture(FEE).expected.claimant }, { claimant: fixture(FEE).expected.claimant, cumulative: [] }]) {
+    const s = scenario(fixture(FEE), { claimableReply: { status: 200, body } });
+    await assert.rejects(s.run(), { code: "invalid_response" });
+  }
+});
+
+test("zero quote must agree with progress", async () => {
+  const s = scenario(fixture(FEE), { claimable: b => ({ ...b, cumulative: { ...b.cumulative, claimable_now: "0" } }) });
+  assert.equal((await s.run()).status, "stale");
+  assert.equal(s.chain.progressReads, 1);
+});
+
+test("claimable outage is unavailable", async () => {
+  for (const claimableReply of ["drop", { status: 502 }]) {
+    const s = scenario(fixture(FEE), { claimableReply });
+    assert.equal((await s.run()).status, "unavailable");
+    assert.equal(s.world.signs, 0);
+  }
+});
+
+test("paused, unready and contradictory quotes never sign", async () => {
+  for (const options of [
+    { configEdit: c => ({ ...c, paused: true }) },
+    ...[{ claim_ready: false }, { lane: "claim_cumulative" }].map(fields => ({
+      claimable: b => ({ ...b, claim_terms: { ...b.claim_terms, ...fields } })
+    }))
+  ]) {
+    const s = scenario(fixture(FEE), options);
+    assert.ok(["stale", "unavailable"].includes((await s.run()).status));
+    assert.equal(s.world.signs, 0);
+  }
+});

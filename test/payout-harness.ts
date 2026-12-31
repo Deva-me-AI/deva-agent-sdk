@@ -24,7 +24,7 @@ export function makeWorld(options: { route: Route; chain?: any; payout?: Record<
 
   const fetchImpl = (async (url: string, init: any) => {
     const path = new URL(url).pathname;
-    const body = init.body ? JSON.parse(init.body) : undefined;
+    const body = init.body ? await new Response(init.body).json() : undefined;
     const request = { method: init.method, path, body, apiKey: String(init.headers?.authorization ?? "").replace("Bearer ", "") };
     world.requests.push(request);
     const reply = await options.route(request);

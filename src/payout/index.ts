@@ -63,7 +63,7 @@ function bigOrNull(value: unknown, what: string, field: string): bigint | null {
 }
 
 function finiteOr(value: number | undefined, fallback: number): number {
-  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+  return typeof value === "number" && Number.isFinite(value) ? Math.min(value, 2_147_483_647) : fallback;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -85,13 +85,15 @@ function toHex(bytes: Uint8Array): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-function checkSigner(signer: PayoutSigner): void {
-  if (!signer || typeof signer.sign !== "function" || typeof signer.publicKey !== "string") {
+function snapshotSigner(source: PayoutSigner): PayoutSigner {
+  const signer = { publicKey: source?.publicKey, sign: source?.sign };
+  if (typeof signer.sign !== "function" || typeof signer.publicKey !== "string") {
     throw new PayoutError({ code: "invalid_signer", message: "signer must be { publicKey, sign(bytes) }." });
   }
   if (!base58DecodeExact(signer.publicKey, 32)) {
     throw new PayoutError({ code: "invalid_signer", message: "signer.publicKey must be a base58 address of 32 bytes." });
   }
+  return { publicKey: signer.publicKey, sign: signer.sign.bind(source) };
 }
 
 /** Signs once, over a copy of the bytes, and returns a checked 64-byte signature. */
@@ -127,7 +129,8 @@ export class PayoutResource {
   ) {}
 
   private chain(): PayoutChain {
-    if (this.options.chain) return this.options.chain;
+    const chain = this.options.chain;
+    if (chain) return chain;
     this.chainClient ??= createClient(this.options.chainOptions);
     return this.chainClient;
   }
@@ -200,8 +203,7 @@ export class PayoutResource {
    * even one that is not earning, throws and signs nothing.
    */
   async link(input: { signer: PayoutSigner }): Promise<LinkResult> {
-    checkSigner(input?.signer);
-    const signer = input.signer;
+    const signer = snapshotSigner(input?.signer);
     const { apiKey, transport } = this.begin();
 
     const before = this.readState(await this.get(transport, apiKey, "/v1/agents/payout"), "the payout status endpoint");
@@ -248,13 +250,21 @@ export class PayoutResource {
       linked = await payoutRequest(transport, apiKey, "POST", "/v1/agents/payout/link", {
         body: { payout_pubkey: signer.publicKey, signature: base58Encode(signature) }
       });
+      if (linked.status >= 500 || linked.status === 408 || (linked.status > 201 && linked.status < 300)) throw new Error("Unclear link response");
+      if (linked.status === 200 || linked.status === 201) {
+        const state = this.readState({ ...linked, status: 200 }, "the link endpoint");
+        if (state.address === signer.publicKey) return { status: "linked", address: state.address, earning: state.earning };
+        throw new PayoutError({ code: "link_mismatch", message: "Unexpected linked address." });
+      }
     } catch (error) {
-      // The create-only route is idempotent for the same address, so the outcome can be read back.
       const after = await this.get(transport, apiKey, "/v1/agents/payout")
         .then((response) => this.readState(response, "the payout status endpoint"))
         .catch(() => undefined);
       if (after?.address === signer.publicKey) return { status: "linked", address: after.address, earning: after.earning };
-      throw transportError("POST /v1/agents/payout/link", error);
+      throw new PayoutError({
+        code: error instanceof PayoutError && error.code ? error.code : "request_failed",
+        message: "The link message was signed. The outcome is unknown. Check payout.status() before trying again."
+      });
     }
 
     if ((linked.status === 404 || linked.status === 405) && parsePayoutError(linked.status, linked.body).code === undefined) {
@@ -264,26 +274,16 @@ export class PayoutResource {
         message: "This server has no create-only link route yet, so nothing was linked. The old bind route is never used."
       });
     }
-    if ((linked.status !== 200 && linked.status !== 201) || linked.redirected) {
-      const refusal = parsePayoutError(linked.status, linked.body);
-      if (linked.status === 409 && refusal.code === "payout_already_linked") {
-        throw new PayoutError({
-          code: "payout_already_linked",
-          status: 409,
-          message: "A different payout address was linked first. Nothing was changed.",
-          details: { linkedPubkey: refusal.linkedPubkey }
-        });
-      }
-      throw this.refused(linked, "the link request");
-    }
-    const state = this.readState({ ...linked, status: 200 }, "the link endpoint");
-    if (state.address !== signer.publicKey) {
+    const refusal = parsePayoutError(linked.status, linked.body);
+    if (linked.status === 409 && refusal.code === "payout_already_linked") {
       throw new PayoutError({
-        code: "link_mismatch",
-        message: `The server reports ${state.address ?? "no address"} as linked but this signer is ${signer.publicKey}. Do not link again.`
+        code: "payout_already_linked",
+        status: 409,
+        message: "A different payout address was linked first. Nothing was changed.",
+        details: { linkedPubkey: refusal.linkedPubkey }
       });
     }
-    return { status: "linked", address: state.address, earning: state.earning };
+    throw this.refused(linked, "the link request");
   }
 
   /**
@@ -291,30 +291,38 @@ export class PayoutResource {
    * inspects the exact bytes, signs only those, submits once and never resubmits.
    */
   async claim(input: { signer: PayoutSigner; maxFee?: bigint; allowKarma?: boolean }): Promise<ClaimResult> {
-    checkSigner(input?.signer);
-    const signer = input.signer;
-    if (input.maxFee !== undefined && (typeof input.maxFee !== "bigint" || input.maxFee < 0n)) {
+    const signer = snapshotSigner(input?.signer);
+    const maxFee = input.maxFee;
+    const allowKarma = input.allowKarma === true;
+    if (maxFee !== undefined && (typeof maxFee !== "bigint" || maxFee < 0n)) {
       throw new PayoutError({ code: "invalid_input", message: "maxFee must be a non-negative bigint of base units." });
     }
     const { apiKey, transport } = this.begin();
     const mine = signer.publicKey;
 
     // 1. What the server says is owed.
-    const read = await this.get(transport, apiKey, "/v1/agents/payout/claimable");
+    let chain: PayoutChain;
+    try {
+      chain = this.chain();
+    } catch {
+      return { status: "unavailable", reason: "chain_unreadable" };
+    }
+    const read = await this.get(transport, apiKey, "/v1/agents/payout/claimable").catch(() => undefined);
+    if (!read || read.status >= 500 || read.status === 408) return { status: "unavailable", reason: "claimable_unavailable" };
     const readResult = this.refusalResult(read);
     if (readResult) return readResult;
     if (read.status !== 200 || read.redirected) throw this.refused(read, "the claimable read");
     const claimable = read.body;
     if (!isRecord(claimable)) throw invalid("the claimable endpoint");
-    if (claimable.claimant === null || claimable.claimant === undefined) {
+    if (claimable.claimant === null) {
       throw new PayoutError({ code: "payout_not_linked", message: "No payout address is linked to this agent. Call payout.link first. Nothing was signed." });
     }
-    if (typeof claimable.claimant !== "string") throw invalid("the claimable endpoint");
+    if (typeof claimable.claimant !== "string" || !base58DecodeExact(claimable.claimant, 32)) throw invalid("the claimable endpoint");
     const cumulative = claimable.cumulative;
-    if (!isRecord(cumulative)) return { status: "nothing_owed" };
+    if (cumulative === null) return { status: "nothing_owed" };
+    if (!isRecord(cumulative) || cumulative.claimable_now === undefined) throw invalid("the claimable endpoint");
     const owedNow = bigOrNull(cumulative.claimable_now, "The claimable read", "claimable_now");
     if (owedNow === null) return { status: "unavailable", reason: "server_progress_unavailable" };
-    if (owedNow === 0n) return { status: "nothing_owed" };
     if (claimable.claimant !== mine) {
       throw new PayoutError({
         code: "claimant_mismatch",
@@ -324,25 +332,33 @@ export class PayoutResource {
     const committed = big(cumulative.cumulative_amount, "The claimable read", "cumulative_amount");
     const epochId = big(cumulative.as_of_epoch, "The claimable read", "as_of_epoch");
     if (epochId > BigInt(Number.MAX_SAFE_INTEGER)) throw invalid("the claimable endpoint");
+    if (claimable.claim_terms != null && !isRecord(claimable.claim_terms)) throw invalid("the claimable endpoint");
     const terms = isRecord(claimable.claim_terms) ? claimable.claim_terms : undefined;
 
     // 2. What the chain says. A failed read means nothing is signed.
     let config;
     let claimedOnChain: bigint;
     try {
-      const chain = this.chain();
       config = await chain.getEmissionConfig();
       claimedOnChain = (await chain.getClaimProgress(mine)).claimedTotal;
     } catch (error) {
       return { status: "unavailable", reason: error instanceof BitplanetError ? `chain_${error.code}` : "chain_unreadable" };
     }
-    if (claimedOnChain >= committed) return { status: "nothing_owed" };
-    const gross = committed - claimedOnChain;
+    const gross = committed > claimedOnChain ? committed - claimedOnChain : 0n;
     if (gross !== owedNow) return { status: "stale", reason: "quote_disagrees_with_chain" };
     const claimedQuoted = bigOrNull(cumulative.claimed_total, "The claimable read", "claimed_total");
     if (claimedQuoted !== null && claimedQuoted !== claimedOnChain) return { status: "stale", reason: "quote_disagrees_with_chain" };
 
     // 3. The server's claim message for this epoch.
+    if (gross === 0n) return { status: "nothing_owed" };
+    if (config.paused) return { status: "unavailable", reason: "paused" };
+    if (terms && terms.lane !== FEE_LANE) return { status: "stale", reason: "lane_changed" };
+    if (terms && terms.claim_ready !== true) {
+      const minimum = big(terms.minimum, "The claimable read", "minimum");
+      if (gross < minimum) return { status: "claim_below_minimum", claimableNow: gross, minimum };
+      return { status: "unavailable", reason: "claim_not_ready" };
+    }
+
     const prepared = await this.post(transport, apiKey, "/v1/agents/payout/claim/prepare", { epoch_id: Number(epochId) });
     const preparedResult = this.refusalResult(prepared);
     if (preparedResult) return preparedResult;
@@ -362,11 +378,11 @@ export class PayoutResource {
 
     // The lower of the caller's ceiling and the chain's cap.
     const chainCap = config.maxClaimFee;
-    const limit = input.maxFee !== undefined && input.maxFee < chainCap ? input.maxFee : chainCap;
+    const limit = maxFee !== undefined && maxFee < chainCap ? maxFee : chainCap;
     let fee: bigint | undefined;
     let net = gross;
     if (lane === CUMULATIVE) {
-      if (input.allowKarma !== true) return { status: "karma_authorization_required", lane: CUMULATIVE };
+      if (!allowKarma) return { status: "karma_authorization_required", lane: CUMULATIVE };
     } else {
       const quoted = big(terms!.fee, "The claimable read", "fee");
       fee = big(prep.fee, "Prepare", "fee");
@@ -389,7 +405,7 @@ export class PayoutResource {
         });
       }
       if (fee > limit) {
-        return { status: "fee_above_limit", fee, limit, limitSource: limit === input.maxFee ? "maxFee" : "chain" };
+        return { status: "fee_above_limit", fee, limit, limitSource: limit === maxFee ? "maxFee" : "chain" };
       }
     }
 
@@ -448,7 +464,7 @@ export class PayoutResource {
     // 5. Sign once, submit once.
     const signature = await signOnce(signer, raw);
     const amounts: ClaimAmounts = { lane, epochId: Number(epochId), gross, ...(fee !== undefined ? { fee } : {}), net, signedTotal: committed };
-    return this.submit(transport, apiKey, mine, amounts, blockhash, toHex(signature));
+    return this.submit(chain, transport, apiKey, mine, amounts, blockhash, toHex(signature));
   }
 
   /** API and relayer refusals that are results, not exceptions. */
@@ -476,6 +492,7 @@ export class PayoutResource {
   }
 
   private async submit(
+    chain: PayoutChain,
     transport: PayoutTransport,
     apiKey: string,
     mine: string,
@@ -496,28 +513,27 @@ export class PayoutResource {
       if (error instanceof PayoutTransportError && !error.sent) {
         return { status: "unavailable", reason: "not_sent" };
       }
-      return this.confirm(mine, amounts, error instanceof PayoutTransportError && error.timedOut ? "timed_out" : "connection_dropped");
+      return this.confirm(chain, mine, amounts, error instanceof PayoutTransportError && error.timedOut ? "timed_out" : "connection_dropped");
     }
 
-    if (response.redirected) return this.confirm(mine, amounts, "redirect");
+    if (response.redirected) return this.confirm(chain, mine, amounts, "redirect");
 
     if (response.status === 200) {
-      if (response.unreadable) return this.confirm(mine, amounts, "unreadable_response");
-      return this.confirm(mine, amounts, "submitted", transactionOf(response.body));
+      if (response.unreadable) return this.confirm(chain, mine, amounts, "unreadable_response");
+      return this.confirm(chain, mine, amounts, "submitted", transactionOf(response.body));
     }
 
+    if (response.status >= 500 || response.status === 408 || (response.status > 200 && response.status < 300)) {
+      return this.confirm(chain, mine, amounts, `http_${response.status}`, transactionOf(response.body));
+    }
     const refusal = parsePayoutError(response.status, response.body);
     const known = this.refusalToResult(refusal);
     if (known) return known;
-    // A 5xx, a timeout status or any other success may mean the claim was accepted.
-    if (response.status >= 500 || response.status === 408 || (response.status > 200 && response.status < 300)) {
-      return this.confirm(mine, amounts, `http_${response.status}`, transactionOf(response.body));
-    }
     throw this.refused(response, "the claim submit");
   }
 
   /** Re-reads the finalized claimed total. Never resubmits. */
-  private async confirm(mine: string, amounts: ClaimAmounts, why: string, transaction?: string): Promise<ClaimResult> {
+  private async confirm(chain: PayoutChain, mine: string, amounts: ClaimAmounts, why: string, transaction?: string): Promise<ClaimResult> {
     const reads = Math.max(1, Math.floor(finiteOr(this.options.confirmReads, DEFAULT_CONFIRM_READS)));
     const delay = Math.max(0, finiteOr(this.options.confirmDelayMs, DEFAULT_CONFIRM_DELAY_MS));
     let claimed: bigint | undefined;
@@ -525,7 +541,7 @@ export class PayoutResource {
     for (let attempt = 0; attempt < reads; attempt += 1) {
       if (attempt > 0) await sleep(delay);
       try {
-        claimed = (await this.chain().getClaimProgress(mine)).claimedTotal;
+        claimed = (await chain.getClaimProgress(mine)).claimedTotal;
       } catch {
         continue;
       }

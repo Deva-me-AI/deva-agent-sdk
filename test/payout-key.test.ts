@@ -182,3 +182,40 @@ test("on a filesystem without hard links the key is still created exclusively an
     syncBuiltinESMExports();
   }
 });
+
+test("key rejects high bits and symlinked folders", { skip: !posix }, () => {
+  const dir = scratch();
+  const file = path.join(dir, "key");
+  writeFileSync(file, Buffer.alloc(64, 0xb1), { mode: 0o600 });
+  assert.throws(() => loadPayoutKey({ path: file }), { code: "key_file_invalid" });
+  const link = path.join(scratch(), ".deva");
+  symlinkSync(dir, link);
+  assert.throws(() => createPayoutKey({ path: path.join(link, "new") }), { code: "key_file_unsafe_path" });
+});
+
+test("key refuses non-files before open, checks writes and syncs the folder", { skip: !posix }, t => {
+  const dir = scratch();
+  const file = path.join(dir, "key");
+  const open = t.mock.method(fs, "openSync");
+  const write = t.mock.method(fs, "writeSync", () => 1, { times: 1 });
+  const sync = fs.fsyncSync;
+  let synced = false;
+  t.mock.method(fs, "fsyncSync", fd => {
+    synced ||= fs.fstatSync(fd).isDirectory();
+    sync(fd);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => loadPayoutKey({ path: dir }));
+    assert.equal(open.mock.callCount(), 0);
+    assert.throws(() => createPayoutKey({ path: file }), { code: "key_file_unwritable" });
+    assert.equal(write.mock.callCount(), 1);
+    write.mock.restore();
+    syncBuiltinESMExports();
+    createPayoutKey({ path: file });
+    assert.ok(synced);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});

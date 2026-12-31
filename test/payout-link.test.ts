@@ -218,3 +218,20 @@ test("status reads the linked address and rejects an answer that is not the stat
   await assert.rejects(redirect.client.payout.status(), (error: any) => error instanceof PayoutError);
   assert.equal(redirect.requests.length, 1);
 });
+
+test("unclear link answers read back or report signed and unknown", async () => {
+  const signer = signerFromSeed(MINE_SEED);
+  for (const status of [200, 503]) {
+    for (const landed of [true, false]) {
+      const s = server({ link: () => {
+        if (landed) s.setLinked(signer.publicKey);
+        return { status, body: {} };
+      } });
+      const world = makeWorld({ route: s.route });
+      const pending = world.client.payout.link({ signer });
+      if (landed) assert.equal((await pending).status, "linked");
+      else await assert.rejects(pending, /message was signed.*unknown/i);
+      assert.equal(world.count("/v1/agents/payout"), 2);
+    }
+  }
+});

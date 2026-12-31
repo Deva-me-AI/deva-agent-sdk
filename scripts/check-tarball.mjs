@@ -44,16 +44,17 @@ const BANNED_MANIFEST_KEYS = ["gitHead", "_resolved", "_from"];
 const REGISTRY_RANGE = /^[\^~]?\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
 
 export function inspectTarball(tgz) {
+  const bytes = readFileSync(tgz);
   const problems = [];
   const work = mkdtempSync(path.join(tmpdir(), "tarball-check-"));
   try {
-    const listing = execFileSync("tar", ["-tzf", tgz], { encoding: "utf8" }).split("\n").filter(Boolean);
+    const listing = execFileSync("tar", ["-tzf", "-"], { input: bytes, encoding: "utf8" }).split("\n").filter(Boolean);
     for (const entry of listing) {
       if (entry.endsWith("/")) continue;
       if (!ALLOWED_FILES.some((rule) => rule.test(entry))) problems.push(`unexpected file: ${entry}`);
     }
 
-    execFileSync("tar", ["-xzf", tgz, "-C", work]);
+    execFileSync("tar", ["-xzf", "-", "-C", work], { input: bytes });
     const root = path.join(work, "package");
 
     const manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
@@ -103,7 +104,6 @@ export function inspectTarball(tgz) {
     rmSync(work, { recursive: true, force: true });
   }
 
-  const bytes = readFileSync(tgz);
   return {
     problems,
     integrity: `sha512-${createHash("sha512").update(bytes).digest("base64")}`,

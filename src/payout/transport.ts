@@ -70,7 +70,7 @@ export async function payoutRequest(
   options: { body?: unknown; timeoutMs?: number } = {}
 ): Promise<PayoutResponse> {
   const controller = new AbortController();
-  const timeoutMs = options.timeoutMs ?? transport.timeoutMs;
+  const timeoutMs = Math.min(options.timeoutMs ?? transport.timeoutMs, 2_147_483_647);
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
@@ -81,10 +81,21 @@ export async function payoutRequest(
     try {
       // Called without the transport as `this`: a browser's fetch throws when called on another object.
       const doFetch = transport.fetch;
+      let body: BodyInit | undefined = options.body === undefined ? undefined : JSON.stringify(options.body);
+      // Node fetch can replay a buffered POST on 421. A one-shot stream with
+      // an explicit length preserves ordinary JSON framing (no chunked upload).
+      const once = path.endsWith("/claim/submit") && typeof process !== "undefined" &&
+        process.versions?.node;
+      if (once && body !== undefined) {
+        const bytes = new TextEncoder().encode(body);
+        headers["content-length"] = String(bytes.length);
+        body = new ReadableStream({ start(controller) { controller.enqueue(bytes); controller.close(); } });
+      }
       response = await doFetch(`${transport.baseUrl}${path}`, {
         method,
         headers,
-        body: options.body === undefined ? undefined : JSON.stringify(options.body),
+        body,
+        ...(once ? { duplex: "half" } : {}),
         redirect: "manual",
         signal: controller.signal
       });

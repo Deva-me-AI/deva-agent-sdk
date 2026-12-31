@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { checkBrowserBundle } from "./browser-check.mjs";
 
 const args = process.argv.slice(2);
 const flag = (name) => {
@@ -67,7 +68,7 @@ try {
 
   run(path.join(dir, "node_modules/.bin/esbuild"), ["browser.mjs", "--bundle", "--platform=browser", "--format=iife", "--outfile=browser.js", "--log-level=error"]);
   const bundle = readFileSync(path.join(dir, "browser.js"), "utf8");
-  if (/\bnode:|require\\("(fs|os|path|crypto)"\\)/.test(bundle)) throw new Error("the browser bundle pulled in a Node module");
+  checkBrowserBundle(bundle);
   const { runInNewContext } = await import("node:vm");
   const logs = [];
   const sandbox = {

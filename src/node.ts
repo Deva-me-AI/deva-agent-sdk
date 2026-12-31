@@ -56,14 +56,16 @@ export function loadPayoutKey(options: { path?: string } = {}): PayoutSigner {
   }
   if (linkInfo.isSymbolicLink()) throw keyError("key_file_symlink", `${file} is a symbolic link. The payout key must be a file of your own.`);
 
-  let raw: string;
+  if (!linkInfo.isFile()) throw keyError("key_file_unreadable", file + " is not a regular file.");
+  if (fs.lstatSync(path.dirname(file)).isSymbolicLink()) throw keyError("key_file_unsafe_path", "Refusing a symbolic link folder.");
+  let raw: Buffer;
   let info: fs.Stats;
   let fd: number | undefined;
   try {
-    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0));
     info = fs.fstatSync(fd);
     if (!info.isFile()) throw keyError("key_file_unreadable", `${file} is not a regular file.`);
-    raw = fs.readFileSync(fd, "ascii");
+    raw = fs.readFileSync(fd);
   } catch (error) {
     if (error instanceof PayoutError) throw error;
     throw keyError("key_file_unreadable", `${file} cannot be read.`, error);
@@ -84,9 +86,14 @@ export function loadPayoutKey(options: { path?: string } = {}): PayoutSigner {
     }
   }
 
-  const hex = raw.trim();
+  const hex = raw.toString("latin1").replace(/\r?\n$/, "");
   if (!SEED_HEX.test(hex)) throw keyError("key_file_invalid", `${file} does not hold a 32-byte hex seed.`);
   return signerFromSeed(Uint8Array.from(Buffer.from(hex, "hex")));
+}
+
+function writeSeed(fd: number, seed: Uint8Array): void {
+  const hex = Buffer.from(seed).toString("hex");
+  if (fs.writeSync(fd, hex) !== hex.length) throw keyError("key_file_unwritable", "Incomplete key write.");
 }
 
 function writeExclusive(file: string, seed: Uint8Array): void {
@@ -100,7 +107,7 @@ function writeExclusive(file: string, seed: Uint8Array): void {
     throw keyError("key_file_unwritable", `Cannot create ${file}.`, error);
   }
   try {
-    fs.writeSync(fd, Buffer.from(seed).toString("hex"));
+    writeSeed(fd, seed);
     fs.fsyncSync(fd);
   } catch (error) {
     // Never leave an empty or partial key behind: it would block every later create.
@@ -134,7 +141,7 @@ export function createPayoutKey(options: { path?: string } = {}): CreatedPayoutK
   try {
     const existed = fs.existsSync(folder);
     fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
-    const folderInfo = fs.statSync(folder);
+    const folderInfo = fs.lstatSync(folder);
     if (!folderInfo.isDirectory()) throw keyError("key_file_unsafe_path", `${folder} is not a folder.`);
     if (posix) {
       if (typeof process.getuid === "function" && folderInfo.uid !== process.getuid()) {
@@ -155,7 +162,7 @@ export function createPayoutKey(options: { path?: string } = {}): CreatedPayoutK
   try {
     const fd = fs.openSync(temp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
     try {
-      fs.writeSync(fd, seed.toString("hex"));
+      writeSeed(fd, seed);
       fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);
@@ -183,6 +190,14 @@ export function createPayoutKey(options: { path?: string } = {}): CreatedPayoutK
     }
   }
 
+  if (posix) {
+    const dir = fs.openSync(folder, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+    try {
+      fs.fsyncSync(dir);
+    } finally {
+      fs.closeSync(dir);
+    }
+  }
   return {
     path: file,
     signer: signerFromSeed(new Uint8Array(seed)),

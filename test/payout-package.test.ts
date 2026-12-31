@@ -61,9 +61,29 @@ test("the package declares the Bitplanet dependency, Node 18, and a ./node expor
   assert.match(manifest.dependencies["@bitplanet/sdk"], /^\^?0\.1\.0$/);
   assert.doesNotMatch(JSON.stringify(manifest), /file:|\.tgz/);
   assert.equal(manifest.engines.node, ">=18");
-  assert.ok(manifest.exports["./node"].import && manifest.exports["./node"].require && manifest.exports["./node"].types);
-  for (const target of [manifest.exports["./node"].import, manifest.exports["./node"].require, manifest.exports["./node"].types]) {
-    assert.ok(statSync(new URL(`../${target}`, import.meta.url)).isFile(), target);
+  for (const entry of [".", "./node"]) {
+    for (const mode of ["import", "require"]) {
+      const { types, default: js } = manifest.exports[entry][mode];
+      for (const target of [types, js]) assert.ok(statSync(new URL(`../${target}`, import.meta.url)).isFile(), target);
+    }
   }
   assert.ok(readdirSync(path.join(dist, "types")).includes("node.d.ts"));
+});
+
+test("node16 resolves both entries for import and require", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const dir = mkdtempSync(path.join(dist, "consumer-"));
+  try {
+    const files = ["mts", "cts"].map(ext => {
+      const file = path.join(dir, "use." + ext);
+      writeFileSync(file, `import { DevaClient } from "@deva-me/agent-sdk";
+        import { loadPayoutKey } from "@deva-me/agent-sdk/node";
+        new DevaClient({apiKey:"test"}).payout.claim({signer: loadPayoutKey()});`);
+      return file;
+    });
+    execFileSync(process.execPath, [require.resolve("typescript/bin/tsc"), "--module", "node16", "--noEmit", ...files], { stdio: "inherit" });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

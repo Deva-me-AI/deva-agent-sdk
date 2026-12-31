@@ -241,12 +241,12 @@ const result = await client.payout.claim({ signer });
 if (result.status === "settled") console.log(result.net, result.transaction);
 ```
 
-- **Keys.** `createPayoutKey()` and `loadPayoutKey()` are Node-only and live in `@deva-me/agent-sdk/node`; browser bundles of the main entry never contain them. Nothing creates a key for you. Any other signer works, such as a hardware wallet or a key service.
+- **Keys.** `createPayoutKey()` and `loadPayoutKey()` are Node-only and live in `@deva-me/agent-sdk/node`; browser bundles of the main entry never contain them. Windows permissions are not enforced by the SDK. Restrict access to the key and its folder yourself. Nothing creates a key for you. Any other signer works, such as a hardware wallet or a key service.
 - **Scopes.** `link` needs the `KEY:MANAGE` scope on the agent key. `claim` needs `PAYOUT:CLAIM`.
 - **`status()`** reads the linked address.
-- **`link({ signer })`** links your address and never replaces one. The same address already linked returns `already_linked` with its `earning` state. A different address, even one that is not earning, throws `payout_already_linked` and signs nothing. A server without the create-only route fails the request; it is never linked by another route.
+- **`link({ signer })`** links your address and never replaces one. The same address already linked returns `already_linked` with its `earning` state. A different address, even one that is not earning, throws `payout_already_linked` and signs nothing. After an unclear response, the SDK checks the linked address again. If it cannot confirm the link, the error says the message was signed and the outcome is unknown. A server without the create-only route fails the request; it is never linked by another route.
 - **`claim({ signer, maxFee?, allowKarma? })`** works in this order, signing nothing until every step passes:
-  1. reads what is owed, then the claimed total, fee cap and mint from the chain; a failed chain read returns `unavailable`;
+  1. reads what is owed, then the claimed total, fee cap and mint from the chain; a failed claimable or chain read returns `unavailable`;
   2. checks the quoted amounts against the chain, and the fee against the lower of `maxFee` and the chain's cap;
   3. inspects the exact bytes to sign (accounts, signers, programs, amounts, fee) and signs only those;
   4. sends the submit once, with no retries, no x402 payment replay and no redirects.
