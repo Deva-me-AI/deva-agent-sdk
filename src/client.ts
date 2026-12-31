@@ -1,3 +1,4 @@
+import { useSubmitStream, type PayoutTransport } from "./payout/transport.js";
 import { DevaError, X402PaymentRequiredError, classifyError, normalizeErrorEnvelope } from "./errors.js";
 import {
   addX402Amounts,
@@ -136,6 +137,7 @@ async function parseBody(response: Response): Promise<unknown> {
 export class DevaHttpClient {
   private readonly baseUrl: string;
   private readonly timeoutMs: number;
+  private readonly streamSubmit: boolean;
   private readonly fetchImpl: typeof fetch;
   private readonly x402Enabled: boolean;
   private readonly x402MaxRetries: number;
@@ -149,6 +151,7 @@ export class DevaHttpClient {
     this.baseUrl = (options.apiBase ?? DEFAULT_API_BASE).replace(/\/$/, "");
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.fetchImpl = options.fetch ?? fetch;
+    this.streamSubmit = useSubmitStream(this.fetchImpl);
     this.apiKey = options.apiKey;
 
     this.x402Enabled = options.x402?.enabled !== false;
@@ -174,6 +177,11 @@ export class DevaHttpClient {
 
   setApiKey(apiKey: string | undefined): void {
     this.apiKey = apiKey;
+  }
+
+  /** The base URL, fetch and default timeout, for callers that must send a request exactly once. */
+  getTransport(): PayoutTransport {
+    return { baseUrl: this.baseUrl, fetch: this.fetchImpl, streamSubmit: this.streamSubmit, timeoutMs: this.timeoutMs };
   }
 
   getApiKey(): string | undefined {

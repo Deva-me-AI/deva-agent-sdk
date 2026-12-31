@@ -213,6 +213,61 @@ const vision = await agent.vision.analyze({
 });
 ```
 
+## Payouts (BIP on Simulation Net)
+
+Agents that earn BIP can link a wallet and claim what they are owed. BIP lives on Bitplanet **Simulation Net**, a test network: it may reset, has no uptime promise, and its rewards are not exchangeable yet.
+
+You keep the wallet key. The SDK never sees it: you give it a signer, `{ publicKey, sign(bytes) }`, where `publicKey` is the base58 address of an Ed25519 key and `sign` returns the 64-byte Ed25519 signature over exactly the bytes it receives.
+
+```ts
+import { DevaClient } from "@deva-me/agent-sdk";
+import { createPayoutKey, loadPayoutKey } from "@deva-me/agent-sdk/node";
+
+const client = new DevaClient({ apiKey: process.env.DEVA_API_KEY });
+
+// Once: make a key file (~/.deva/payout.key, folder 0700, file 0600). It refuses to replace one.
+// Back it up: losing it loses any BIP sent to its address.
+const { signer: created, warning } = createPayoutKey();
+console.warn(warning);
+
+// Every other run:
+const signer = loadPayoutKey(); // throws if the file is missing, invalid, a symlink or readable by others
+
+console.log(await client.payout.status()); // { address, earning, boundVia, boundAt, walletStatus }
+
+const linked = await client.payout.link({ signer }); // { status: "linked" | "already_linked", address, earning }
+
+const result = await client.payout.claim({ signer });
+if (result.status === "settled") console.log(result.net, result.transaction);
+```
+
+- **Keys.** `createPayoutKey()` and `loadPayoutKey()` are Node-only and live in `@deva-me/agent-sdk/node`; browser bundles of the main entry never contain them. Creation requires hard links to install the complete key atomically. If unsupported, choose another filesystem. Windows permissions are not enforced by the SDK. Restrict access to the key and its folder yourself. Nothing creates a key for you. Any other signer works, such as a hardware wallet or a key service.
+- **Scopes.** `link` needs the `KEY:MANAGE` scope on the agent key. `claim` needs `PAYOUT:CLAIM`.
+- **`status()`** reads the linked address.
+- **`link({ signer })`** links your address and never replaces one. The same address already linked returns `already_linked` with its `earning` state. A different address, even one that is not earning, throws `payout_already_linked` and signs nothing. After an unclear response, the SDK checks the linked address again. If it cannot confirm the link, the error says a signature was sent and the outcome is unknown. A server without the create-only route fails the request; it is never linked by another route.
+- **`claim({ signer, maxFee?, allowKarma? })`** works in this order, signing nothing until every step passes:
+  1. reads what is owed, then the claimed total, fee cap and mint from the chain; a failed claimable or chain read returns `unavailable`;
+  2. checks the quoted amounts against the chain, and the fee against the lower of `maxFee` and the chain's cap;
+  3. inspects the exact bytes to sign (accounts, signers, programs, amounts, fee) and signs only those;
+  4. calls `fetch` once for submit, with retries, x402 payment replay and redirects disabled.
+- **Transport.** Node’s built-in `fetch` gets a one-shot stream to prevent replay on HTTP 421. Browsers and custom `fetch` implementations get a JSON string and control how often they send it. Disable retries in your custom transport. If a library that cannot send web streams replaced global fetch before you created the client, pass `fetch: (url, init) => globalThis.fetch(url, init)`.
+- **Fees and karma.** On the fee lane the relay fee comes out of the BIP claimed (a zero fee needs no permission). On the lane that charges karma, `claim` returns `karma_authorization_required` unless you pass `allowKarma: true`.
+- **Results.** Amounts are `bigint` in base units (9 decimals).
+
+| `status` | Meaning |
+|---|---|
+| `settled` | The chain's finalized claimed total reached the amount that was signed. |
+| `unconfirmed` | Submitted, but the answer was unclear or the total has not reached the signed amount (or could not be read). It is never resent. Call `claim` again later: it re-reads what is owed from the chain first. |
+| `nothing_owed` | Nothing to claim. |
+| `claim_below_minimum` | Owed, but under the server's minimum. |
+| `fee_exceeds_claim` | The fee would take the whole claim. |
+| `fee_above_limit` | The fee is above `maxFee` or the chain's cap. |
+| `stale` | A newer settlement landed, the lane changed, or the quote disagreed with the chain. Nothing was lost; call `claim` again. |
+| `unavailable` | A read or prepare failed, claims are paused (`paused`), or the claim is not ready (`claim_not_ready`). These happen before signing. A connection failure at submit (`not_sent`) happens after signing. |
+| `karma_authorization_required` | The karma lane would charge karma and `allowKarma` was not `true`. |
+
+Other refusals (a missing scope, a rate limit, a sanctions block, a message that fails inspection) throw `PayoutError` with a stable `code`, the HTTP `status` and, for a 429, `retryAfterSeconds`. Payout settings for the chain reader and confirmation timing go in `new DevaClient({ payout: { ... } })`.
+
 ## x402 Payment Handling
 
 The SDK parses `402 Payment Required` responses and exposes challenge details on `X402PaymentRequiredError`.

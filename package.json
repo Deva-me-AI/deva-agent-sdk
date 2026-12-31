@@ -1,7 +1,7 @@
 {
   "name": "@deva-me/agent-sdk",
-  "version": "0.4.1",
-  "description": "TypeScript SDK for the Deva Agent Resources API — LLM chat, KV, social, email, and more for autonomous agents (not the \"Login with Deva\" web SDK)",
+  "version": "0.5.0",
+  "description": "TypeScript SDK for the Deva Agent Resources API \u2014 LLM chat, KV, social, email, and more for autonomous agents (not the \"Login with Deva\" web SDK)",
   "repository": {
     "type": "git",
     "url": "https://github.com/Deva-me-AI/deva-agent-sdk.git"
@@ -11,20 +11,44 @@
     "access": "public"
   },
   "type": "module",
+  "sideEffects": false,
   "main": "./dist/cjs/index.js",
   "module": "./dist/esm/index.js",
   "types": "./dist/types/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/types/index.d.ts",
-      "import": "./dist/esm/index.js",
-      "require": "./dist/cjs/index.js"
+      "import": {
+        "types": "./dist/types/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
+    },
+    "./node": {
+      "import": {
+        "types": "./dist/types/node.d.ts",
+        "default": "./dist/esm/node.js"
+      },
+      "require": {
+        "types": "./dist/cjs/node.d.ts",
+        "default": "./dist/cjs/node.js"
+      }
     },
     "./package.json": "./package.json"
   },
+  "typesVersions": {
+    "*": {
+      "node": [
+        "./dist/types/node.d.ts"
+      ]
+    }
+  },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md"
   ],
   "engines": {
     "node": ">=18"
@@ -37,9 +61,16 @@
     "prepublishOnly": "npm run clean && npm run build",
     "test": "npm run build && node --experimental-strip-types --test 'test/*.test.ts'",
     "typecheck": "tsc -p tsconfig.esm.json --noEmit && tsc -p tsconfig.cjs.json --noEmit",
-    "lint": "tsc -p tsconfig.esm.json --noEmit --noUnusedLocals --noUnusedParameters --noFallthroughCasesInSwitch"
+    "lint": "tsc -p tsconfig.esm.json --noEmit --noUnusedLocals --noUnusedParameters --noFallthroughCasesInSwitch",
+    "test:pack": "node --test scripts/check-tarball.test.mjs",
+    "check:tarball": "node scripts/check-tarball.mjs",
+    "smoke:install": "node scripts/smoke-install.mjs"
+  },
+  "dependencies": {
+    "@bitplanet/sdk": "^0.1.0"
   },
   "devDependencies": {
+    "@types/node": "^22.20.8",
     "typescript": "^5.7.3"
   }
 }

@@ -1,3 +1,4 @@
+import type { PayoutOptions } from "./payout/types.js";
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 /** Resource availability status returned by the catalog endpoint. */
@@ -13,8 +14,16 @@ export interface DevaClientOptions {
   apiKey?: string;
   apiBase?: string;
   timeoutMs?: number;
+  /**
+   * Claim submit calls fetch once. Built-in Node fetch gets a one-shot stream to
+   * prevent replay on HTTP 421. Custom fetch and browsers get a JSON string and
+   * control how many times they dispatch it. Disable retries in your transport.
+   * If a library that cannot send web streams replaced global fetch before you created the client, pass `fetch: (url, init) => globalThis.fetch(url, init)`.
+   */
   fetch?: typeof fetch;
   x402?: X402Options;
+  /** Settings for `client.payout`: the chain reader and confirmation timing. */
+  payout?: PayoutOptions;
 }
 
 export interface X402Options {
