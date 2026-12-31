@@ -43,7 +43,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 function validAddress(value: unknown): boolean {
-  return typeof value === "string" && value.length <= 44 && !!base58DecodeExact(value, 32);
+  return typeof value === "string" && !!base58DecodeExact(value, 32);
 }
 
 function invalid(what: string): PayoutError {
@@ -267,16 +267,13 @@ export class PayoutResource {
         .then((response) => this.readState(response, "the payout status endpoint"))
         .catch(() => undefined);
       if (after?.address === signer.publicKey) return { status: "linked", address: after.address, earning: after.earning };
-      // A custom fetch may include credentials or the signature in its original exception.
-      if (error instanceof PayoutTransportError) {
-        error = new PayoutTransportError(error.message, error.sent, error.timedOut);
-      } else if (!(error instanceof PayoutError)) {
-        error = new Error("Unclear link response");
-      }
+      const code = error instanceof PayoutError && error.code ? error.code : "request_failed";
       throw new PayoutError({
-        cause: error,
-        code: error instanceof PayoutError && error.code ? error.code : "request_failed",
-        message: "The link message was signed and a signature was sent. The outcome is unknown. Check payout.status() before trying again."
+        cause: error instanceof PayoutTransportError ? error : new PayoutError({ code, message: "Unclear link response" }),
+        code,
+        message: error instanceof PayoutTransportError && !error.sent
+          ? "The link message was signed but not sent. Check payout.status() before trying again."
+          : "The link message was signed and a signature was sent. The outcome is unknown. Check payout.status() before trying again."
       });
     }
 
@@ -422,8 +419,8 @@ export class PayoutResource {
         });
       }
       if (fee >= gross) return { status: "fee_exceeds_claim", fee, claimableNow: gross };
-      const minimum = bigOrNull(terms!.minimum, "The claimable read", "minimum");
-      if (minimum !== null && gross < minimum) return { status: "claim_below_minimum", claimableNow: gross, minimum, fee };
+      const minimum = big(terms!.minimum, "The claimable read", "minimum");
+      if (gross < minimum) return { status: "claim_below_minimum", claimableNow: gross, minimum, fee };
       const preparedGross = big(prep.claimable_now, "Prepare", "claimable_now");
       if (preparedGross !== gross) return { status: "stale", reason: "quote_disagrees_with_chain" };
       net = gross - fee;
@@ -590,7 +587,7 @@ export class PayoutResource {
 
 async function readClaimedTotal(chain: PayoutChain, mine: string): Promise<bigint> {
   const { claimant, claimedTotal } = await chain.getClaimProgress(mine);
-  if (claimant !== mine || typeof claimedTotal !== "bigint" || claimedTotal < 0n) {
+  if (claimant !== mine || typeof claimedTotal !== "bigint" || claimedTotal < 0n || claimedTotal >= (1n << 64n)) {
     throw new Error("Invalid claim progress");
   }
   return claimedTotal;

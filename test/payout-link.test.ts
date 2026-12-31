@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createPublicKey, verify } from "node:crypto";
 import { PayoutError } from "../dist/esm/index.js";
-import { base58Decode, base58Encode } from "../dist/esm/payout/base58.js";
+import { base58DecodeExact, base58Decode, base58Encode } from "../dist/esm/payout/base58.js";
 import { signerFromSeed } from "../dist/esm/node.js";
 import { countingSigner, makeWorld, type Route } from "./payout-harness.ts";
 
@@ -280,4 +280,47 @@ test("unknown link outcome keeps a safe cause", async () => {
     assert.ok(!error.cause.stack.includes(secret) && !error.cause.stack.includes("key-one"));
     return true;
   });
+});
+
+test("malformed link success keeps a neutral cause after signing", async () => {
+  const world = makeWorld({ route: request => {
+    if (request.path.endsWith("/link")) return { status: 200, body: {} };
+    if (world.count("/v1/agents/payout") > 1) return "drop";
+    return server({}).route(request);
+  } });
+  await assert.rejects(world.client.payout.link({ signer: signerFromSeed(MINE_SEED) }), (error: any) => {
+    assert.equal(error.code, "invalid_response");
+    assert.equal(error.cause.code, error.code);
+    assert.doesNotMatch(error.cause.message, /nothing was signed/i);
+    return true;
+  });
+});
+
+test("connection refusal reports signed but not sent after read-back", async () => {
+  const world = makeWorld({ route: server({ link: () => {
+    throw Object.assign(new Error("private"), { code: "ECONNREFUSED" });
+  } }).route });
+  await assert.rejects(world.client.payout.link({ signer: signerFromSeed(MINE_SEED) }), (error: any) => {
+    assert.match(error.message, /signed but not sent/i);
+    assert.equal(error.cause.sent, false);
+    assert.match(error.cause.message, /ECONNREFUSED/);
+    assert.equal(error.cause.cause, undefined);
+    return true;
+  });
+  assert.equal(world.count("/v1/agents/payout"), 2);
+});
+
+test("oversized challenges are rejected before digit lookup", () => {
+  const get = Map.prototype.get;
+  let lookups = 0;
+  try {
+    Map.prototype.get = function (key) {
+      if (key === "z") lookups++;
+      return get.call(this, key);
+    };
+    assert.equal(base58DecodeExact("z".repeat(65), 32), undefined);
+  } finally {
+    Map.prototype.get = get;
+  }
+  assert.equal(lookups, 0);
 });

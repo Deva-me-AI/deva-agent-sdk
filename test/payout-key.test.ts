@@ -262,6 +262,7 @@ test("temporary key failures report unwritable files and leftover keys", () => {
         assert.equal(error.code, "key_file_unwritable");
         if (method === "unlinkSync") {
           assert.match(error.message, /was created/);
+          assert.match(error.message, /Back up this key now\./);
           assert.match(error.message, /delete/i);
           const temp = readdirSync(path.dirname(file)).find(name => name.endsWith(".tmp"));
           assert.ok(temp && error.message.includes(path.join(path.dirname(file), temp)));

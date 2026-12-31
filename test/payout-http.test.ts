@@ -61,3 +61,38 @@ test("browser, renderer and process shim get JSON even with global fetch", async
     assert.equal(sent, "{}");
   }
 });
+
+for (const suffix of ["", "/challenge", "/link", "/claimable"]) {
+  test(`payout${suffix} discards fetch exceptions and unknown codes`, async () => {
+    const transport = {
+      baseUrl: "https://example.test", timeoutMs: 1000, streamSubmit: false,
+      fetch: async (_url: unknown, config: unknown) => {
+        throw Object.assign(new Error("private"), { code: "private", config });
+      }
+    };
+    const post = suffix === "/challenge" || suffix === "/link";
+    await assert.rejects(payoutRequest(transport, "secret", post ? "POST" : "GET",
+      "/v1/agents/payout" + suffix, suffix === "/link" ? { body: { signature: "private" } } : {}),
+    (error: any) => {
+      assert.equal(error.name, "PayoutTransportError");
+      assert.equal(error.cause, undefined);
+      assert.doesNotMatch(error.message, /private|secret/);
+      return true;
+    });
+  });
+}
+
+for (const field of ["headers", "text"]) {
+  test(`status discards exceptions reading response ${field}`, async () => {
+    const client = new DevaClient({ apiKey: "secret", fetch: async (_, config) =>
+      Object.defineProperty(new Response("{}"), field, {
+        get() { throw Object.assign(new Error("private"), { config }); }
+      })
+    });
+    await assert.rejects(client.payout.status(), (error: any) => {
+      assert.equal(error.cause.name, "PayoutTransportError");
+      assert.equal(error.cause.cause, undefined);
+      return true;
+    });
+  });
+}

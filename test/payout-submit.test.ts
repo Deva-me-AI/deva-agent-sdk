@@ -436,7 +436,7 @@ test("progress reader cannot raise the captured fee cap", async () => {
 
 for (const phase of ["initial", "confirmation"]) {
   test(phase + " rejects foreign or invalid progress", async () => {
-    for (const invalid of [{ claimant: "other" }, { claimedTotal: -1n }, { claimedTotal: "99999999999999" }]) {
+    for (const invalid of [{ claimant: "other" }, { claimedTotal: -1n }, { claimedTotal: 1n << 64n }, { claimedTotal: "99999999999999" }]) {
       const s = scenario(fixture(FEE));
       const read = s.chain.getClaimProgress.bind(s.chain);
       s.chain.getClaimProgress = async address => {
@@ -492,3 +492,14 @@ test("missing or invalid chain config prevents signing", async () => {
     }
   }
 });
+
+for (const minimum of [null, undefined]) {
+  test(`ready claim rejects ${minimum} minimum before signing`, async () => {
+    const s = scenario(fixture(FEE), { claimable: body => {
+      body.claim_terms.minimum = minimum;
+      return body;
+    } });
+    await assert.rejects(s.run(), { code: "invalid_response" });
+    assert.equal(s.world.signs, 0);
+  });
+}

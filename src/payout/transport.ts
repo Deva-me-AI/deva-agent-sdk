@@ -28,12 +28,10 @@ export class PayoutTransportError extends Error {
   constructor(
     message: string,
     public readonly sent: boolean,
-    public readonly timedOut: boolean,
-    cause?: unknown
+    public readonly timedOut: boolean
   ) {
     super(message);
     this.name = "PayoutTransportError";
-    if (cause !== undefined) (this as { cause?: unknown }).cause = cause;
   }
 }
 
@@ -108,23 +106,29 @@ export async function payoutRequest(
       });
     } catch (error) {
       const timedOut = controller.signal.aborted;
-      const code = errorCode(error);
-      const sent = timedOut || !(code && NOT_SENT_CODES.has(code));
-      throw new PayoutTransportError(
-        timedOut ? `${method} ${path} timed out after ${timeoutMs} ms` : `${method} ${path} did not complete`,
-        sent,
-        timedOut,
-        error
-      );
+      // Custom fetch errors can contain the request headers and signed body.
+      let code: string | undefined;
+      try {
+        code = errorCode(error);
+      } catch {
+        // Foreign error properties may themselves throw.
+      }
+      const known = code !== undefined && NOT_SENT_CODES.has(code);
+      const message = timedOut ? `${method} ${path} timed out after ${timeoutMs} ms` : `${method} ${path} did not complete`;
+      throw new PayoutTransportError(known ? `${message} (${code})` : message, timedOut || !known, timedOut);
     }
 
-    const redirected = (response.status >= 300 && response.status < 400) || response.type === "opaqueredirect" || response.status === 0;
-
+    let status: number;
+    let redirected: boolean;
+    let retryAfterSeconds: number | undefined;
     let raw: string;
     try {
+      status = response.status;
+      redirected = (status >= 300 && status < 400) || response.type === "opaqueredirect" || status === 0;
       raw = await response.text();
-    } catch (error) {
-      throw new PayoutTransportError(`${method} ${path} stopped before the answer was complete`, true, controller.signal.aborted, error);
+      retryAfterSeconds = retryAfter(response.headers);
+    } catch {
+      throw new PayoutTransportError(`${method} ${path} stopped before the answer was complete`, true, controller.signal.aborted);
     }
 
     let body: unknown = {};
@@ -139,11 +143,11 @@ export async function payoutRequest(
     }
 
     return {
-      status: response.status || (redirected ? 302 : 0),
+      status: status || (redirected ? 302 : 0),
       body,
       redirected,
       unreadable,
-      retryAfterSeconds: retryAfter(response.headers)
+      retryAfterSeconds
     };
   } finally {
     clearTimeout(timer);

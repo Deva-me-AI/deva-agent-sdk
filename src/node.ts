@@ -165,7 +165,7 @@ export function createPayoutKey(options: { path?: string } = {}): CreatedPayoutK
         fs.unlinkSync(temp);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-          const outcome = created ? `${file} was created.` : `${file} was not created by this call.`;
+          const outcome = created ? `${file} was created. Back up this key now.` : `${file} was not created by this call.`;
           throw keyError("key_file_unwritable", `${outcome} Delete ${temp} because it contains a key.`, error);
         }
       }

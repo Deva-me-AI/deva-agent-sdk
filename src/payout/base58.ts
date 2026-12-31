@@ -55,6 +55,7 @@ export function base58Decode(text: string): Uint8Array | undefined {
 
 /** Decodes base58 and requires exactly `length` bytes. */
 export function base58DecodeExact(text: string, length: number): Uint8Array | undefined {
+  if (typeof text !== "string" || text.length > length * 2) return undefined;
   const bytes = base58Decode(text);
   return bytes && bytes.length === length ? bytes : undefined;
 }
