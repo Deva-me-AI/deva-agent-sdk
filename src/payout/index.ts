@@ -427,7 +427,9 @@ export class PayoutResource {
         mint: config.mint,
         vault: config.vault,
         maxFee: limit,
-        ...(lane === FEE_LANE ? { fee, proofStager: config.proofStager } : {})
+        // The chain lets only its proof stager pay for a relayed claim, on both lanes.
+        proofStager: config.proofStager,
+        ...(lane === FEE_LANE ? { fee } : {})
       });
     } catch (error) {
       throw new PayoutError({
