@@ -241,15 +241,16 @@ const result = await client.payout.claim({ signer });
 if (result.status === "settled") console.log(result.net, result.transaction);
 ```
 
-- **Keys.** `createPayoutKey()` and `loadPayoutKey()` are Node-only and live in `@deva-me/agent-sdk/node`; browser bundles of the main entry never contain them. Windows permissions are not enforced by the SDK. Restrict access to the key and its folder yourself. Nothing creates a key for you. Any other signer works, such as a hardware wallet or a key service.
+- **Keys.** `createPayoutKey()` and `loadPayoutKey()` are Node-only and live in `@deva-me/agent-sdk/node`; browser bundles of the main entry never contain them. Creation requires hard links to install the complete key atomically. If unsupported, choose another filesystem. Windows permissions are not enforced by the SDK. Restrict access to the key and its folder yourself. Nothing creates a key for you. Any other signer works, such as a hardware wallet or a key service.
 - **Scopes.** `link` needs the `KEY:MANAGE` scope on the agent key. `claim` needs `PAYOUT:CLAIM`.
 - **`status()`** reads the linked address.
-- **`link({ signer })`** links your address and never replaces one. The same address already linked returns `already_linked` with its `earning` state. A different address, even one that is not earning, throws `payout_already_linked` and signs nothing. After an unclear response, the SDK checks the linked address again. If it cannot confirm the link, the error says the message was signed and the outcome is unknown. A server without the create-only route fails the request; it is never linked by another route.
+- **`link({ signer })`** links your address and never replaces one. The same address already linked returns `already_linked` with its `earning` state. A different address, even one that is not earning, throws `payout_already_linked` and signs nothing. After an unclear response, the SDK checks the linked address again. If it cannot confirm the link, the error says a signature was sent and the outcome is unknown. A server without the create-only route fails the request; it is never linked by another route.
 - **`claim({ signer, maxFee?, allowKarma? })`** works in this order, signing nothing until every step passes:
   1. reads what is owed, then the claimed total, fee cap and mint from the chain; a failed claimable or chain read returns `unavailable`;
   2. checks the quoted amounts against the chain, and the fee against the lower of `maxFee` and the chain's cap;
   3. inspects the exact bytes to sign (accounts, signers, programs, amounts, fee) and signs only those;
-  4. sends the submit once, with no retries, no x402 payment replay and no redirects.
+  4. calls `fetch` once for submit, with retries, x402 payment replay and redirects disabled.
+- **Transport.** Node’s built-in `fetch` gets a one-shot stream to prevent replay on HTTP 421. Browsers and custom `fetch` implementations get a JSON string and control how often they send it. Disable retries in your custom transport.
 - **Fees and karma.** On the fee lane the relay fee comes out of the BIP claimed (a zero fee needs no permission). On the lane that charges karma, `claim` returns `karma_authorization_required` unless you pass `allowKarma: true`.
 - **Results.** Amounts are `bigint` in base units (9 decimals).
 
@@ -262,7 +263,7 @@ if (result.status === "settled") console.log(result.net, result.transaction);
 | `fee_exceeds_claim` | The fee would take the whole claim. |
 | `fee_above_limit` | The fee is above `maxFee` or the chain's cap. |
 | `stale` | A newer settlement landed, the lane changed, or the quote disagreed with the chain. Nothing was lost; call `claim` again. |
-| `unavailable` | A read failed, so nothing was signed or sent; or the submit could not connect, so nothing was sent (the signer had already signed once). |
+| `unavailable` | A read or prepare failed, claims are paused (`paused`), or the claim is not ready (`claim_not_ready`). These happen before signing. A connection failure at submit (`not_sent`) happens after signing. |
 | `karma_authorization_required` | The karma lane would charge karma and `allowKarma` was not `true`. |
 
 Other refusals (a missing scope, a rate limit, a sanctions block, a message that fails inspection) throw `PayoutError` with a stable `code`, the HTTP `status` and, for a 429, `retryAfterSeconds`. Payout settings for the chain reader and confirmation timing go in `new DevaClient({ payout: { ... } })`.

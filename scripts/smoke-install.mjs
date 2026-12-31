@@ -3,6 +3,9 @@
 // as ESM, as CommonJS and as a browser bundle with no Buffer.
 //   node scripts/smoke-install.mjs <deva.tgz> [--bitplanet <bitplanet.tgz>] [--offline]
 // Without --bitplanet, @bitplanet/sdk is installed from the public registry.
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -29,6 +32,31 @@ try {
   writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "smoke", private: true, version: "0.0.0" }));
   run("npm", ["install", "--no-audit", "--no-fund", ...(bitplanet ? [path.resolve(bitplanet)] : []), deva, "esbuild@0.24"]);
 
+  // Exercise the installed transport against a real 421 response on each Node version.
+  const transport = path.join(dir, "node_modules/@deva-me/agent-sdk/dist/esm/payout/transport.js");
+  const { payoutRequest } = await import(pathToFileURL(transport).href);
+  const posts = [];
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    posts.push([req.method, req.url, req.headers["content-length"], Buffer.concat(chunks).toString()]);
+    res.writeHead(421).end("{}");
+  });
+  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+  try {
+    const baseUrl = "http://127.0.0.1:" + server.address().port;
+    const route = "/v1/agents/payout/claim/submit";
+    const body = { signature: "test" };
+    const json = JSON.stringify(body);
+    const answer = await payoutRequest({ baseUrl, fetch, timeoutMs: 65000 }, "test", "POST", route, { body });
+    assert.equal(answer.status, 421);
+    assert.deepEqual(posts, [["POST", route, String(Buffer.byteLength(json)), json]]);
+    console.log("421: one fixed-length JSON submit");
+  } finally {
+    server.close();
+    server.closeAllConnections?.();
+  }
+
   // A claim path that needs the chain: the server quotes 999, the chain says 1000, so the SDK
   // reads the chain (for real unless --offline), refuses to sign, and returns `stale`.
   const body = `
@@ -44,7 +72,7 @@ try {
     const signer = { publicKey: claimant, sign() { throw new Error("must not sign"); } };
   `;
   const read = offline
-    ? `const chain = { getEmissionConfig: async () => ({ mint: claimant, vault: claimant, maxClaimFee: 1n, proofStager: claimant }), getClaimProgress: async () => ({ claimedTotal: 0n }) };`
+    ? `const chain = { getEmissionConfig: async () => ({ mint: claimant, vault: claimant, maxClaimFee: 1n, proofStager: claimant }), getClaimProgress: async () => ({ claimant, claimedTotal: 0n }) };`
     : `const chain = undefined;`;
   const check = `
     const payout = { ${offline ? "chain" : ""} };

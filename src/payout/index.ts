@@ -250,20 +250,21 @@ export class PayoutResource {
       linked = await payoutRequest(transport, apiKey, "POST", "/v1/agents/payout/link", {
         body: { payout_pubkey: signer.publicKey, signature: base58Encode(signature) }
       });
-      if (linked.status >= 500 || linked.status === 408 || (linked.status > 201 && linked.status < 300)) throw new Error("Unclear link response");
+      if (linked.redirected || linked.status >= 500 || linked.status === 408 || (linked.status > 201 && linked.status < 300)) throw new Error("Unclear link response");
       if (linked.status === 200 || linked.status === 201) {
         const state = this.readState({ ...linked, status: 200 }, "the link endpoint");
         if (state.address === signer.publicKey) return { status: "linked", address: state.address, earning: state.earning };
-        throw new PayoutError({ code: "link_mismatch", message: "Unexpected linked address." });
+        throw new PayoutError({ code: "link_mismatch", message: "A signature was sent, but the server returned a different address. Check payout.status()." });
       }
     } catch (error) {
+      if (error instanceof PayoutError && error.code === "link_mismatch") throw error;
       const after = await this.get(transport, apiKey, "/v1/agents/payout")
         .then((response) => this.readState(response, "the payout status endpoint"))
         .catch(() => undefined);
       if (after?.address === signer.publicKey) return { status: "linked", address: after.address, earning: after.earning };
       throw new PayoutError({
         code: error instanceof PayoutError && error.code ? error.code : "request_failed",
-        message: "The link message was signed. The outcome is unknown. Check payout.status() before trying again."
+        message: "The link message was signed and a signature was sent. The outcome is unknown. Check payout.status() before trying again."
       });
     }
 
@@ -271,7 +272,7 @@ export class PayoutResource {
       throw new PayoutError({
         code: "payout_link_unsupported",
         status: linked.status,
-        message: "This server has no create-only link route yet, so nothing was linked. The old bind route is never used."
+        message: "A signature was sent. This server has no create-only link route yet, so nothing was linked. The old bind route is never used."
       });
     }
     const refusal = parsePayoutError(linked.status, linked.body);
@@ -279,11 +280,18 @@ export class PayoutResource {
       throw new PayoutError({
         code: "payout_already_linked",
         status: 409,
-        message: "A different payout address was linked first. Nothing was changed.",
+        message: "A signature was sent. A different payout address was linked first. Nothing was changed.",
         details: { linkedPubkey: refusal.linkedPubkey }
       });
     }
-    throw this.refused(linked, "the link request");
+    if (linked.status === 409 && refusal.code === "payout_binding_changed") {
+      throw new PayoutError({
+        code: refusal.code,
+        status: 409,
+        message: "A signature was sent, but the link was removed or replaced. Check payout.status() before trying again."
+      });
+    }
+    throw this.refused(linked, "A signature was sent. The link request");
   }
 
   /**
@@ -339,8 +347,9 @@ export class PayoutResource {
     let config;
     let claimedOnChain: bigint;
     try {
-      config = await chain.getEmissionConfig();
-      claimedOnChain = (await chain.getClaimProgress(mine)).claimedTotal;
+      const { paused, maxClaimFee, mint, vault, proofStager } = await chain.getEmissionConfig();
+      config = { paused, maxClaimFee, mint, vault, proofStager };
+      claimedOnChain = await readClaimedTotal(chain, mine);
     } catch (error) {
       return { status: "unavailable", reason: error instanceof BitplanetError ? `chain_${error.code}` : "chain_unreadable" };
     }
@@ -356,10 +365,14 @@ export class PayoutResource {
     if (terms && terms.claim_ready !== true) {
       const minimum = big(terms.minimum, "The claimable read", "minimum");
       if (gross < minimum) return { status: "claim_below_minimum", claimableNow: gross, minimum };
+      const fee = big(terms.fee, "The claimable read", "fee");
+      if (fee >= gross) return { status: "fee_exceeds_claim", fee, claimableNow: gross };
       return { status: "unavailable", reason: "claim_not_ready" };
     }
 
-    const prepared = await this.post(transport, apiKey, "/v1/agents/payout/claim/prepare", { epoch_id: Number(epochId) });
+    const prepared = await this.post(transport, apiKey, "/v1/agents/payout/claim/prepare", { epoch_id: Number(epochId) })
+      .catch(() => undefined);
+    if (!prepared || prepared.status === 408 || prepared.status >= 500) return { status: "unavailable", reason: "prepare_unavailable" };
     const preparedResult = this.refusalResult(prepared);
     if (preparedResult) return preparedResult;
     if (prepared.status !== 200 || prepared.redirected) throw this.refused(prepared, "the claim prepare request");
@@ -541,7 +554,7 @@ export class PayoutResource {
     for (let attempt = 0; attempt < reads; attempt += 1) {
       if (attempt > 0) await sleep(delay);
       try {
-        claimed = (await chain.getClaimProgress(mine)).claimedTotal;
+        claimed = await readClaimedTotal(chain, mine);
       } catch {
         continue;
       }
@@ -559,11 +572,19 @@ export class PayoutResource {
   }
 }
 
+async function readClaimedTotal(chain: PayoutChain, mine: string): Promise<bigint> {
+  const { claimant, claimedTotal } = await chain.getClaimProgress(mine);
+  if (claimant !== mine || typeof claimedTotal !== "bigint" || claimedTotal < 0n) {
+    throw new Error("Invalid claim progress");
+  }
+  return claimedTotal;
+}
+
 function transactionOf(body: unknown): string | undefined {
   if (!isRecord(body)) return undefined;
   for (const field of ["signature", "txSignature", "transaction"]) {
     const value = body[field];
-    if (typeof value === "string" && /^[1-9A-HJ-NP-Za-km-z]{43,90}$/.test(value)) return value;
+    if (typeof value === "string" && value.length <= 88 && base58DecodeExact(value, 64)) return value;
   }
   return undefined;
 }

@@ -45,7 +45,7 @@ function keyError(code: string, message: string, cause?: unknown): PayoutError {
  * a symbolic link, not yours, or readable or writable by anyone else.
  */
 export function loadPayoutKey(options: { path?: string } = {}): PayoutSigner {
-  const file = options.path ?? defaultPayoutKeyPath();
+  const file = path.resolve(options.path ?? defaultPayoutKeyPath());
 
   let linkInfo: fs.Stats;
   try {
@@ -96,32 +96,6 @@ function writeSeed(fd: number, seed: Uint8Array): void {
   if (fs.writeSync(fd, hex) !== hex.length) throw keyError("key_file_unwritable", "Incomplete key write.");
 }
 
-function writeExclusive(file: string, seed: Uint8Array): void {
-  let fd: number;
-  try {
-    fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-      throw keyError("key_file_exists", `${file} already exists. It was not changed. Load it with loadPayoutKey().`);
-    }
-    throw keyError("key_file_unwritable", `Cannot create ${file}.`, error);
-  }
-  try {
-    writeSeed(fd, seed);
-    fs.fsyncSync(fd);
-  } catch (error) {
-    // Never leave an empty or partial key behind: it would block every later create.
-    try {
-      fs.unlinkSync(file);
-    } catch {
-      // Already gone.
-    }
-    throw keyError("key_file_unwritable", `Cannot write ${file}.`, error);
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
 export interface CreatedPayoutKey {
   path: string;
   signer: PayoutSigner;
@@ -135,7 +109,7 @@ export interface CreatedPayoutKey {
  * cannot both succeed. Throws `key_file_exists` when anything is at the path.
  */
 export function createPayoutKey(options: { path?: string } = {}): CreatedPayoutKey {
-  const file = options.path ?? defaultPayoutKeyPath();
+  const file = path.resolve(options.path ?? defaultPayoutKeyPath());
   const folder = path.dirname(file);
 
   try {
@@ -175,12 +149,7 @@ export function createPayoutKey(options: { path?: string } = {}): CreatedPayoutK
       if (code === "EEXIST") {
         throw keyError("key_file_exists", `${file} already exists. It was not changed. Load it with loadPayoutKey().`);
       }
-      if (code === "EPERM" || code === "ENOTSUP" || code === "EXDEV" || code === "ENOSYS" || code === "EMLINK") {
-        // No hard links on this filesystem: O_EXCL also refuses to replace anything.
-        writeExclusive(file, seed);
-      } else {
-        throw keyError("key_file_unwritable", `Cannot create ${file}.`, error);
-      }
+      throw keyError("key_file_unwritable", `Cannot create ${file} atomically. Choose a writable folder on a filesystem that supports hard links.`, error);
     }
   } finally {
     try {
@@ -191,11 +160,18 @@ export function createPayoutKey(options: { path?: string } = {}): CreatedPayoutK
   }
 
   if (posix) {
-    const dir = fs.openSync(folder, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
     try {
-      fs.fsyncSync(dir);
-    } finally {
-      fs.closeSync(dir);
+      const dir = fs.openSync(folder, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+      try {
+        fs.fsyncSync(dir);
+      } finally {
+        fs.closeSync(dir);
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "EINVAL" && code !== "ENOTSUP") {
+        throw keyError("key_file_unwritable", `Key created at ${file}, but folder sync failed. Back up this key immediately.`, error);
+      }
     }
   }
   return {

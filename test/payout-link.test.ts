@@ -221,7 +221,7 @@ test("status reads the linked address and rejects an answer that is not the stat
 
 test("unclear link answers read back or report signed and unknown", async () => {
   const signer = signerFromSeed(MINE_SEED);
-  for (const status of [200, 503]) {
+  for (const status of [200, 302, 503]) {
     for (const landed of [true, false]) {
       const s = server({ link: () => {
         if (landed) s.setLinked(signer.publicKey);
@@ -230,8 +230,23 @@ test("unclear link answers read back or report signed and unknown", async () => 
       const world = makeWorld({ route: s.route });
       const pending = world.client.payout.link({ signer });
       if (landed) assert.equal((await pending).status, "linked");
-      else await assert.rejects(pending, /message was signed.*unknown/i);
+      else await assert.rejects(pending, /message was signed.*signature was sent.*unknown/i);
       assert.equal(world.count("/v1/agents/payout"), 2);
     }
+  }
+});
+
+test("signed link errors distinguish mismatch, changed binding and refusals", async () => {
+  const signer = signerFromSeed(MINE_SEED);
+  for (const [status, body, code, message] of [
+    [200, state(OTHER), "link_mismatch", /signature was sent.*different address/i],
+    [409, { code: "payout_binding_changed" }, "payout_binding_changed", /signature was sent.*payout\.status\(\)/i],
+    [409, { code: "payout_already_linked" }, "payout_already_linked", /signature was sent/i],
+    [404, {}, "payout_link_unsupported", /signature was sent/i],
+    [403, {}, "refused", /signature was sent/i]
+  ] as const) {
+    const world = makeWorld({ route: server({ link: () => ({ status, body }) }).route });
+    await assert.rejects(world.client.payout.link({ signer }), { code, message });
+    assert.equal(world.count("/v1/agents/payout"), 1);
   }
 });

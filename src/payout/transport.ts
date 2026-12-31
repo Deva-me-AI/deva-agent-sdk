@@ -84,8 +84,10 @@ export async function payoutRequest(
       let body: BodyInit | undefined = options.body === undefined ? undefined : JSON.stringify(options.body);
       // Node fetch can replay a buffered POST on 421. A one-shot stream with
       // an explicit length preserves ordinary JSON framing (no chunked upload).
-      const once = path.endsWith("/claim/submit") && typeof process !== "undefined" &&
-        process.versions?.node;
+      const once = path.endsWith("/claim/submit") && doFetch === globalThis.fetch &&
+        typeof window === "undefined" && typeof process !== "undefined" &&
+        Object.prototype.toString.call(process) === "[object process]" &&
+        process.release?.name === "node" && (process as { type?: string }).type !== "renderer";
       if (once && body !== undefined) {
         const bytes = new TextEncoder().encode(body);
         headers["content-length"] = String(bytes.length);

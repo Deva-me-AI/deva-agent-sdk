@@ -164,7 +164,7 @@ test("a folder that already exists is not re-permissioned, and one others can wr
   assert.equal(statSync(deva).mode & 0o777, 0o700, "the default .deva folder is tightened");
 });
 
-test("on a filesystem without hard links the key is still created exclusively and never replaced", () => {
+test("without hard links creation fails cleanly", () => {
   const file = path.join(scratch(), "payout.key");
   const original = fs.linkSync;
   fs.linkSync = (() => {
@@ -172,11 +172,8 @@ test("on a filesystem without hard links the key is still created exclusively an
   }) as typeof fs.linkSync;
   syncBuiltinESMExports();
   try {
-    const created = createPayoutKey({ path: file });
-    assert.equal(loadPayoutKey({ path: file }).publicKey, created.signer.publicKey);
-    assert.throws(() => createPayoutKey({ path: file }), (error: any) => error.code === "key_file_exists");
-    assert.equal(loadPayoutKey({ path: file }).publicKey, created.signer.publicKey);
-    assert.deepEqual(readdirSync(path.dirname(file)), ["payout.key"]);
+    assert.throws(() => createPayoutKey({ path: file }), { code: "key_file_unwritable", message: /hard links/ });
+    assert.deepEqual(readdirSync(path.dirname(file)), []);
   } finally {
     fs.linkSync = original;
     syncBuiltinESMExports();
@@ -219,3 +216,37 @@ test("key refuses non-files before open, checks writes and syncs the folder", { 
     syncBuiltinESMExports();
   }
 });
+
+for (const separator of ["//", "/./"]) {
+  for (const operation of [loadPayoutKey, createPayoutKey]) {
+    test(operation.name + " rejects symlinked folder with " + separator, { skip: !posix }, () => {
+      const dir = scratch();
+      const link = path.join(scratch(), ".deva");
+      symlinkSync(dir, link);
+      if (operation === loadPayoutKey) createPayoutKey({ path: path.join(dir, "payout.key") });
+      assert.throws(() => operation({ path: link + separator + "payout.key" }), { code: "key_file_unsafe_path" });
+    });
+  }
+}
+
+for (const code of ["EINVAL", "ENOTSUP", "EIO"]) {
+  test("folder sync after key creation handles " + code, { skip: !posix }, () => {
+    const file = path.join(scratch(), "key");
+    const sync = fs.fsyncSync;
+    fs.fsyncSync = fd => {
+      if (fs.fstatSync(fd).isDirectory()) throw Object.assign(new Error(code), { code });
+      sync(fd);
+    };
+    syncBuiltinESMExports();
+    try {
+      const create = () => createPayoutKey({ path: file });
+      if (code === "EIO") {
+        assert.throws(create, (error: any) => error.name === "PayoutError" && error.message.includes(file) && /created.*back up/i.test(error.message));
+      } else assert.equal(create().path, file);
+      assert.ok(loadPayoutKey({ path: file }).publicKey);
+    } finally {
+      fs.fsyncSync = sync;
+      syncBuiltinESMExports();
+    }
+  });
+}

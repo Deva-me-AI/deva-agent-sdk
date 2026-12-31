@@ -419,3 +419,62 @@ test("paused, unready and contradictory quotes never sign", async () => {
     assert.equal(s.world.signs, 0);
   }
 });
+
+test("progress reader cannot raise the captured fee cap", async () => {
+  let config;
+  const s = scenario(fixture(FEE), { configEdit: c => (config = { ...c, maxClaimFee: 0n }) });
+  const read = s.chain.getClaimProgress.bind(s.chain);
+  s.chain.getClaimProgress = address => {
+    config.maxClaimFee = 999999999n;
+    return read(address);
+  };
+  const result = await s.run();
+  assert.equal(result.status, "fee_above_limit");
+  assert.equal(result.limit, 0n);
+  assert.equal(s.world.signs, 0);
+});
+
+for (const phase of ["initial", "confirmation"]) {
+  test(phase + " rejects foreign or invalid progress", async () => {
+    for (const invalid of [{ claimant: "other" }, { claimedTotal: -1n }, { claimedTotal: "99999999999999" }]) {
+      const s = scenario(fixture(FEE));
+      const read = s.chain.getClaimProgress.bind(s.chain);
+      s.chain.getClaimProgress = async address => {
+        const progress = await read(address);
+        return phase === "initial" || s.state.submitted ? { ...progress, ...invalid } : progress;
+      };
+      const result = await s.run();
+      assert.equal(result.status, phase === "initial" ? "unavailable" : "unconfirmed");
+      assert.match(result.reason, /chain_unreadable$/);
+      assert.equal(s.world.signs, phase === "initial" ? 0 : 1);
+    }
+  });
+}
+
+test("prepare transport failures take precedence over refusal codes", async () => {
+  for (const prepareReply of ["drop" as const, ...[408, 500, 503].map(status => ({ status, body: { code: "nothing_owed" } }))]) {
+    const s = scenario(fixture(FEE), { prepareReply });
+    assert.equal((await s.run()).status, "unavailable");
+    assert.equal(s.world.signs, 0);
+  }
+});
+
+test("fee at or above gross precedes claim_not_ready", async () => {
+  for (const extra of [0n, 1n]) {
+    const s = scenario(fixture(FEE), { claimable: body => {
+      body.claim_terms.claim_ready = false;
+      body.claim_terms.fee = String(BigInt(body.cumulative.claimable_now) + extra);
+      return body;
+    } });
+    assert.equal((await s.run()).status, "fee_exceeds_claim");
+    assert.equal(s.world.signs, 0);
+  }
+});
+
+test("transaction ids decode to exactly 64 bytes", async () => {
+  for (const size of [63, 64, 65]) {
+    const signature = "1".repeat(size);
+    const s = scenario(fixture(FEE), { submit: { status: 200, body: { signature } } });
+    assert.equal((await s.run()).transaction, size === 64 ? signature : undefined);
+  }
+});

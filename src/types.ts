@@ -14,6 +14,11 @@ export interface DevaClientOptions {
   apiKey?: string;
   apiBase?: string;
   timeoutMs?: number;
+  /**
+   * Claim submit calls fetch once. Built-in Node fetch gets a one-shot stream to
+   * prevent replay on HTTP 421. Custom fetch and browsers get a JSON string and
+   * control how many times they dispatch it. Disable retries in your transport.
+   */
   fetch?: typeof fetch;
   x402?: X402Options;
   /** Settings for `client.payout`: the chain reader and confirmation timing. */

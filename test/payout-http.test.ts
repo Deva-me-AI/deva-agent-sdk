@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { createServer } from "node:http";
 import { payoutRequest } from "../dist/esm/payout/transport.js";
 
@@ -21,5 +23,36 @@ test("421 receives one fixed-length JSON submit", async () => {
   } finally {
     server.close();
     server.closeAllConnections();
+  }
+});
+
+test("custom fetch receives exact JSON for submit", async () => {
+  const body = { signature: "test" };
+  let sent: RequestInit | undefined;
+  const custom: typeof fetch = async (_url, init) => {
+    sent = init;
+    return new Response("{}");
+  };
+  await payoutRequest({ baseUrl: "https://example.test", fetch: custom, timeoutMs: 65000 },
+    "test", "POST", "/v1/agents/payout/claim/submit", { body });
+  assert.equal(sent?.body, JSON.stringify(body));
+  assert.equal(new Headers(sent?.headers).has("content-length"), false);
+  assert.ok(!("duplex" in sent!));
+});
+
+test("browser, renderer and process shim get JSON even with global fetch", async () => {
+  const source = readFileSync(new URL("../dist/cjs/payout/transport.js", import.meta.url), "utf8");
+  const renderer = Object.create(process, { type: { value: "renderer" } });
+  for (const globals of [{ window: {}, process }, { process: renderer }, { process: { versions: { node: "18" } } }]) {
+    const exports = {};
+    let sent;
+    const fetch = async (_url, init) => {
+      sent = init.body;
+      return new Response("{}");
+    };
+    runInNewContext(source, { ...globals, exports, fetch, AbortController, setTimeout, clearTimeout, TextEncoder, ReadableStream });
+    await exports.payoutRequest({ baseUrl: "https://example.test", fetch, timeoutMs: 65000 },
+      "test", "POST", "/v1/agents/payout/claim/submit", { body: {} });
+    assert.equal(sent, "{}");
   }
 });

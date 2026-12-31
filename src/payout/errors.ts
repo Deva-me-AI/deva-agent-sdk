@@ -5,6 +5,7 @@ export type PayoutErrorCode =
   | "invalid_signer"
   | "invalid_input"
   | "payout_already_linked"
+  | "payout_binding_changed"
   | "payout_link_unsupported"
   | "invalid_challenge"
   | "link_mismatch"
